@@ -10,8 +10,12 @@ Ledgers are read from `data/spatial_confidence_ledger/{ISO3}/`, one CSV or
 Parquet export of `sql/fetch_spatial_confidence_ledger.sql` per country,
 already merged with official pins and local time. Set `GIGAMETER_LEDGER_DIR`
 to read another folder and `GIGAMETER_LIVE_PINS=0` to start with ledger pins.
+Access requires `password` in `.streamlit/secrets.toml` unless
+`GIGAMETER_AUTH_DISABLED=1` is set for local development.
 """
 
+import hashlib
+import hmac
 import os
 import time
 from pathlib import Path
@@ -44,6 +48,8 @@ OVERRIDE_FIELDS = {
     "other_entity_radius_m": ("Other-entity radius (m)", 25.0, "Track 3 nearby-entity radius."),
 }
 OVERRIDES_KEY = "config_overrides"
+AUTH_DISABLED_ENV = "GIGAMETER_AUTH_DISABLED"
+AUTH_STATE_KEY = "_authenticated_digest"
 
 st.set_page_config(
     page_title="GigaMeter spatial research",
@@ -51,6 +57,57 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# -------------------------------------------------------------------
+# Password gate
+# -------------------------------------------------------------------
+def _configured_password() -> Optional[str]:
+    """Return the shared password from Streamlit secrets, or None if missing/empty."""
+    try:
+        password = st.secrets["password"]
+    except Exception:  # noqa: BLE001 - missing file, missing key, or invalid TOML fails closed
+        return None
+    if not isinstance(password, str) or not password.strip():
+        return None
+    return password
+
+
+def _require_password() -> None:
+    """Stop execution before any data loading or UI rendering until authenticated."""
+    if os.environ.get(AUTH_DISABLED_ENV) == "1":
+        return
+
+    configured = _configured_password()
+    if configured is None:
+        st.session_state.pop(AUTH_STATE_KEY, None)
+        st.error(
+            "Dashboard password is not configured. Add `password` to `.streamlit/secrets.toml` "
+            "(see `.streamlit/secrets.toml.example`) or set `GIGAMETER_AUTH_DISABLED=1` for local development.",
+            icon=":material/lock:",
+        )
+        st.stop()
+
+    expected_digest = hashlib.sha256(configured.encode("utf-8")).hexdigest()
+    saved_digest = st.session_state.get(AUTH_STATE_KEY)
+    if isinstance(saved_digest, str) and hmac.compare_digest(saved_digest, expected_digest):
+        return
+
+    st.title("GigaMeter spatial research", anchor=False)
+    col, _ = st.columns([1, 2])
+    with col:
+        with st.form("password_gate_form"):
+            entered = st.text_input("Password", type="password")
+            submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
+        if submitted:
+            if hmac.compare_digest(entered.encode("utf-8"), configured.encode("utf-8")):
+                st.session_state[AUTH_STATE_KEY] = expected_digest
+                st.rerun()
+            st.error("Wrong password", icon=":material/error:")
+    st.stop()
+
+
+_require_password()
 
 
 # -------------------------------------------------------------------
