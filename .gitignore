@@ -42,6 +42,7 @@ metadata/
 *.geojson
 *.json
 .env
+.streamlit/secrets.toml
 profile.share
 CONTEXT.md
 ADR.md

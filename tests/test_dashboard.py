@@ -23,6 +23,7 @@ def app(tmp_path, monkeypatch):
     ledger.to_csv(country / "TST_spatial_confidence_ledger.csv", index=False)
     monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
     monkeypatch.setenv("GIGAMETER_LIVE_PINS", "0")
+    monkeypatch.setenv("GIGAMETER_AUTH_DISABLED", "1")
     at = AppTest.from_file(str(APP), default_timeout=120)
     at.run()
     return at
@@ -77,3 +78,32 @@ def test_geofence_slider_only_changes_device_audit(app):
     _assert_clean(app)
     assert "within 50 m" in _device_metric(app, "Inside geofence")
     assert [c.value for c in app.sidebar.caption if "audit built" in c.value] == build
+
+
+def test_password_gate_fails_closed_when_unconfigured(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGAMETER_AUTH_DISABLED", raising=False)
+    monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("GIGAMETER_LIVE_PINS", "0")
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+
+    assert not at.exception, [e.message for e in at.exception]
+    assert any("not configured" in e.value.lower() for e in at.error)
+    assert not at.tabs
+    assert not at.text_input
+    assert not at.metric
+
+
+def test_password_gate_renders_prompt_and_blocks_tabs(tmp_path, monkeypatch):
+    monkeypatch.delenv("GIGAMETER_AUTH_DISABLED", raising=False)
+    monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
+    monkeypatch.setenv("GIGAMETER_LIVE_PINS", "0")
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.secrets["password"] = "test-pass"
+    at.run()
+
+    _assert_clean(at)
+    assert any(ti.label == "Password" for ti in at.text_input)
+    assert any(b.label == "Sign in" for b in at.button)
+    assert not at.tabs
+    assert not at.metric
