@@ -4,6 +4,7 @@ synthetic countries, and an injected environment that never reads `.env`.
 """
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,8 @@ COUNTRY_A = "QQA"
 COUNTRY_B = "QQB"
 OLD_BUILD = "20261201T090000Z-abc1234"
 NEW_BUILD = "20261210T171500Z-def5678"
+MID_SYNC_BUILD = "20261211T120000Z-0123abc"
+PASS_1_HEADER = "Pass 1 of 2"
 PASS_2_HEADER = "Pass 2 of 2"
 
 
@@ -69,11 +72,11 @@ def test_a_missing_variable_is_named_and_nothing_is_synced(roots, unset):
     environ = {"GIGAMETER_LEDGER_DIR": str(source), "GIGAMETER_SYNC_DEST": str(dest)}
     del environ[unset]
 
-    result = _run("--dry-run", **environ)
+    result = _run(**environ)
 
     assert result.returncode != 0
     assert unset in result.stderr
-    assert "Pass 1" not in result.stdout
+    assert PASS_1_HEADER not in result.stdout
     assert not dest.exists()
 
 
@@ -84,6 +87,8 @@ def test_sync_copies_every_build_and_latest_and_leaves_staging_lock_and_strays_b
     (source / COUNTRY_A / f".{NEW_BUILD}.tmp").mkdir()
     (source / COUNTRY_A / f".{NEW_BUILD}.tmp" / "ledger.parquet").write_text("partial")
     (source / COUNTRY_A / "legacy.csv").write_text("legacy")
+    (source / COUNTRY_A / "archive").mkdir()
+    (source / COUNTRY_A / "archive" / "legacy.csv").write_text("legacy")
     (source / "archive" / "old").mkdir(parents=True)
     (source / "archive" / "old" / "legacy.csv").write_text("legacy")
 
@@ -95,6 +100,37 @@ def test_sync_copies_every_build_and_latest_and_leaves_staging_lock_and_strays_b
     assert (dest / COUNTRY_A / "LATEST").read_text() == NEW_BUILD + "\n"
 
 
+def test_a_build_finishing_during_pass_1_does_not_send_a_latest_without_its_folder(roots, tmp_path):
+    source, dest = roots
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "rsync"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        '"$REAL_RSYNC" "$@" || exit $?\n'
+        '[[ -e "$MARK" ]] && exit 0\n'
+        'touch "$MARK"\n'
+        f'mkdir "$SOURCE/{COUNTRY_A}/{MID_SYNC_BUILD}"\n'
+        f'echo {MID_SYNC_BUILD} > "$SOURCE/{COUNTRY_A}/LATEST"\n'
+    )
+    wrapper.chmod(0o755)
+
+    result = _run(
+        GIGAMETER_LEDGER_DIR=str(source),
+        GIGAMETER_SYNC_DEST=str(dest),
+        PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        REAL_RSYNC=shutil.which("rsync"),
+        MARK=str(tmp_path / "pass-1-done"),
+        SOURCE=str(source),
+    )
+
+    assert result.returncode == 0, result.stderr
+    for latest in dest.glob("*/LATEST"):
+        assert (latest.parent / latest.read_text().strip()).is_dir()
+    assert (dest / COUNTRY_A / "LATEST").read_text() == NEW_BUILD + "\n"
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a file with mode 000")
 def test_a_failed_first_pass_sends_no_latest(roots):
     source, dest = roots
     unreadable = source / COUNTRY_B / OLD_BUILD / "pins.parquet"

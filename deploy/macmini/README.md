@@ -12,7 +12,7 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
    .venv/bin/pip install -e ".[dashboard]"
    ```
 
-2. **Choose a ledger root** on the Mac mini, for example `/path/to/ledgers`. Ledger builds arrive there from the laptop with `scripts/sync_ledgers.sh` (section 4). Do not copy CSV exports by hand.
+2. **Choose a ledger root** on the Mac mini, for example `/path/to/ledgers`. Ledger builds arrive there from the laptop with `scripts/sync_ledgers.sh` (section 4). Do not copy legacy CSV ledgers by hand.
 
 3. **Create `.streamlit/secrets.toml`** from the example template and set a strong shared password:
 

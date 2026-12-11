@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Push ledger builds to the dashboard host over SSH in two passes: every build
 # folder first, then every LATEST, so the host never reads a LATEST naming a
-# build that has not arrived. Pass 2 runs only when pass 1 succeeds.
-# Hidden staging folders, the build lock, and anything outside {ISO3}/{build_id}/
+# build that has not arrived. Pass 2 runs only when pass 1 succeeds, and sends
+# the LATEST files as read before pass 1, so a build finishing mid-sync cannot
+# slip a LATEST past its folder. Only {ISO3}/{build_id}/ folders and LATEST
+# files are sent; hidden staging folders, the build lock, and anything else
 # stay behind. Nothing on the destination is ever deleted.
 #
 # Usage: scripts/sync_ledgers.sh [--dry-run]
@@ -21,10 +23,10 @@ usage() {
   exit 2
 }
 
-flags=(-a -v)
+dry_run=""
 case "$#:${1:-}" in
   0:) ;;
-  1:--dry-run) flags+=(--dry-run) ;;
+  1:--dry-run) dry_run="--dry-run" ;;
   *) usage ;;
 esac
 
@@ -38,20 +40,27 @@ command -v rsync >/dev/null 2>&1 || die "rsync not found"
 
 src="${GIGAMETER_LEDGER_DIR%/}/"
 dest="$GIGAMETER_SYNC_DEST"
+iso3='[A-Z][A-Z][A-Z]'
+
+pointers="$(mktemp -d)"
+trap 'rm -rf "$pointers"' EXIT
+for latest in "$src"$iso3/LATEST; do
+  [[ -f "$latest" ]] || continue
+  country="$(basename "$(dirname "$latest")")"
+  mkdir "$pointers/$country"
+  cp "$latest" "$pointers/$country/LATEST"
+done
 
 echo "Pass 1 of 2: build folders from $src to $dest"
-rsync "${flags[@]}" \
+rsync -a -v $dry_run \
   --exclude '.*' \
-  --include '/[A-Z][A-Z][A-Z]/' \
-  --include '/[A-Z][A-Z][A-Z]/*/' \
-  --include '/[A-Z][A-Z][A-Z]/*/**' \
+  --include "/$iso3/" \
+  --include "/$iso3/[0-9]*/" \
+  --include "/$iso3/[0-9]*/**" \
   --exclude '*' \
   "$src" "$dest"
 
+# Without -p, the temporary folder's permissions never reach the host's ledger
+# root. --checksum because a moved LATEST keeps its size: build_ids share a length.
 echo "Pass 2 of 2: LATEST pointers from $src to $dest"
-rsync "${flags[@]}" --checksum \
-  --exclude '.*' \
-  --include '/[A-Z][A-Z][A-Z]/' \
-  --include '/[A-Z][A-Z][A-Z]/LATEST' \
-  --exclude '*' \
-  "$src" "$dest"
+rsync -r -v --checksum $dry_run "$pointers/" "$dest"
