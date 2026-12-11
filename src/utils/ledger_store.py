@@ -1,0 +1,158 @@
+"""
+Module: src/utils/ledger_store.py
+Purpose: Find a country's ledger build by LATEST or by an exact build_id.
+         Loading stays in `TelemetryLoader`.
+
+Usage:
+    build = resolve_ledger("XXX")
+    TelemetryLoader(...).load(file_path=build.ledger_path)
+"""
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from dotenv import dotenv_values
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LEDGER_ROOT = REPO_ROOT / "data" / "spatial_confidence_ledger"
+LEDGER_DIR_ENV = "GIGAMETER_LEDGER_DIR"
+BUILD_FILES = ("ledger.parquet", "pins.parquet", "manifest.json")
+
+
+class LedgerNotFoundError(FileNotFoundError):
+    """No build matches the request under the ledger root."""
+
+
+@dataclass(frozen=True)
+class Build:
+    """One country's resolved build: its file paths and parsed manifest."""
+
+    iso3: str
+    build_id: str
+    ledger_path: Path
+    pins_path: Path
+    manifest_path: Path
+    manifest: Dict[str, Any]
+
+
+def _configured_dir(environ: Optional[Mapping[str, str]]) -> Optional[str]:
+    if environ is not None:
+        return environ.get(LEDGER_DIR_ENV) or None
+    return os.environ.get(LEDGER_DIR_ENV) or dotenv_values(REPO_ROOT / ".env").get(LEDGER_DIR_ENV) or None
+
+
+def _locate(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
+    """The ledger root and a description of it for error messages."""
+    configured = _configured_dir(environ)
+    if configured:
+        root = Path(configured).expanduser()
+        return root, f"{root} (from {LEDGER_DIR_ENV})"
+    return DEFAULT_LEDGER_ROOT, f"{DEFAULT_LEDGER_ROOT} ({LEDGER_DIR_ENV} is unset; using the repository default)"
+
+
+def _located_root(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
+    root, where = _locate(environ)
+    if not root.is_dir():
+        raise LedgerNotFoundError(f"No ledgers: {where} is not a folder.")
+    return root, where
+
+
+def _is_build(build_dir: Path) -> bool:
+    return all((build_dir / name).is_file() for name in BUILD_FILES)
+
+
+def _read_latest(country_dir: Path) -> Optional[str]:
+    latest = country_dir / "LATEST"
+    return latest.read_text().strip() if latest.is_file() else None
+
+
+def ledger_root(environ: Optional[Mapping[str, str]] = None) -> Path:
+    """
+    The folder holding one `{ISO3}/` folder per country.
+
+    Args:
+        environ: Environment variables. Defaults to the process environment,
+            then the repository `.env`.
+
+    Returns:
+        `GIGAMETER_LEDGER_DIR`, or `data/spatial_confidence_ledger` under the
+        repository root, resolved from the package location, when it is unset
+        or empty.
+    """
+    return _locate(environ)[0]
+
+
+def list_countries(*, environ: Optional[Mapping[str, str]] = None) -> List[str]:
+    """
+    Every country whose LATEST points at an existing build.
+
+    Args:
+        environ: Environment variables, as for `ledger_root`.
+
+    Returns:
+        The ISO3 folder names, sorted.
+
+    Raises:
+        LedgerNotFoundError: The root is missing or no country has a valid
+            LATEST.
+    """
+    root, where = _located_root(environ)
+    countries = []
+    for country_dir in sorted(root.iterdir()):
+        build_id = _read_latest(country_dir) if country_dir.is_dir() else None
+        if build_id and _is_build(country_dir / build_id):
+            countries.append(country_dir.name)
+    if not countries:
+        raise LedgerNotFoundError(f"No ledgers: no country under {where} has a valid LATEST.")
+    return countries
+
+
+def resolve_ledger(
+    iso3: str,
+    build_id: Optional[str] = None,
+    *,
+    environ: Optional[Mapping[str, str]] = None,
+) -> Build:
+    """
+    Find one country's build.
+
+    Args:
+        iso3: The country folder name.
+        build_id: An exact build to return. Defaults to the build LATEST names.
+        environ: Environment variables, as for `ledger_root`.
+
+    Returns:
+        The build's ledger, pins, and manifest paths and its parsed manifest.
+
+    Raises:
+        LedgerNotFoundError: The root, the country, its LATEST, or the build
+            is missing.
+    """
+    root, where = _located_root(environ)
+    country_dir = root / iso3
+    if not country_dir.is_dir():
+        raise LedgerNotFoundError(f"No ledger folder for {iso3} under {where}.")
+    if build_id is None:
+        build_id = _read_latest(country_dir)
+        if build_id is None:
+            raise LedgerNotFoundError(f"{iso3} has no LATEST under {where}.")
+        if not build_id or not _is_build(country_dir / build_id):
+            raise LedgerNotFoundError(
+                f"{iso3} LATEST points at build {build_id!r}, which is missing or incomplete under {where}."
+            )
+    elif not _is_build(country_dir / build_id):
+        raise LedgerNotFoundError(f"{iso3} has no build {build_id!r} under {where}.")
+
+    build_dir = country_dir / build_id
+    manifest_path = build_dir / "manifest.json"
+    return Build(
+        iso3=iso3,
+        build_id=build_id,
+        ledger_path=build_dir / "ledger.parquet",
+        pins_path=build_dir / "pins.parquet",
+        manifest_path=manifest_path,
+        manifest=json.loads(manifest_path.read_text()),
+    )
