@@ -203,8 +203,7 @@ def test_schools_without_a_pin_are_counted_in_the_banner_and_every_tab_renders(
 def test_no_builds_names_the_variable_and_the_resolved_path(tmp_path, monkeypatch, delta_calls):
     legacy = tmp_path / COUNTRY
     legacy.mkdir()
-    examples = _examples()
-    examples.to_csv(legacy / f"{COUNTRY}_spatial_confidence_ledger.csv", index=False)
+    _examples().to_csv(legacy / f"{COUNTRY}_spatial_confidence_ledger.csv", index=False)
 
     at = _start(tmp_path, monkeypatch)
 

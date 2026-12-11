@@ -217,13 +217,13 @@ def _dataset_panel(df: pd.DataFrame, build: Build, engine: Dict[str, Any]) -> No
 with st.sidebar:
     st.header("GigaMeter spatial research")
     try:
-        countries = list_countries()
+        country = st.selectbox(
+            "Country", options=list_countries(), help="Countries with a LATEST build under the ledger directory."
+        )
+        build = resolve_ledger(country)
     except LedgerNotFoundError as exc:
         st.error(str(exc), icon=":material/folder_off:")
         st.stop()
-    country = st.selectbox(
-        "Country", options=countries, help="Countries with a LATEST build under the ledger directory."
-    )
     geofence_radius = st.slider(
         "Device geofence radius (m)",
         min_value=50,
@@ -234,11 +234,6 @@ with st.sidebar:
     )
     overrides = _overrides_panel()
 
-try:
-    build = resolve_ledger(country)
-except LedgerNotFoundError as exc:
-    st.error(str(exc), icon=":material/folder_off:")
-    st.stop()
 try:
     engine = build_engine(build.build_id, str(build.ledger_path), str(build.pins_path), overrides)
 except Exception as exc:  # noqa: BLE001 - surfaced in the page
