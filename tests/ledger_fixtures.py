@@ -1,5 +1,5 @@
 """
-Synthetic rows shaped like the all-country ledger query's result.
+Synthetic rows shaped like the all-country ledger and coverage queries' results.
 
 Country codes (`QQA`, `QQB`), identifiers, network names, and MAC addresses
 are invented. Coordinates sit on an arbitrary synthetic grid.
@@ -45,8 +45,9 @@ def coverage_row(
     rows_with_coords: int,
     schools_any: int,
     schools_with_coords: int,
+    /,
 ) -> dict:
-    """One coverage query row, its counts in the query's column order."""
+    """One coverage query row for `iso3` in `month_utc`, its counts in the query's column order."""
     return {
         "iso3_code": iso3,
         "month_utc": month_utc,

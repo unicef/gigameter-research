@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import pyarrow as pa
@@ -70,7 +71,7 @@ def _agreeing_coverage() -> pd.DataFrame:
 class FakeSource:
     """Serves `frame` for the ledger query and `coverage` for the coverage query."""
 
-    def __init__(self, frame: pd.DataFrame, coverage: pd.DataFrame = None) -> None:
+    def __init__(self, frame: pd.DataFrame, coverage: Optional[pd.DataFrame] = None) -> None:
         self.frame = frame
         self.coverage = _agreeing_coverage() if coverage is None else coverage
         self.calls: list = []
@@ -250,6 +251,11 @@ def test_coverage_sql_takes_the_ledger_parameters_and_filters_and_counts_per_mon
     ]
     assert len(shared_filters) == 5
     assert all(line in sql for line in shared_filters)
+    assert "INNER JOIN school_lookup" in sql
+    coordinate_conditions = [
+        line for line in sql.splitlines() if "detected_latitude IS NOT NULL" in line
+    ]
+    assert len(coordinate_conditions) == 1 and "AS has_coords" in coordinate_conditions[0]
     assert _selected_columns(sql) == {
         "iso3_code",
         "month_utc",

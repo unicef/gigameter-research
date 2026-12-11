@@ -1,7 +1,8 @@
 """
 Module: src/utils/ledger_build.py
 Purpose: Build one immutable ledger per country from a single all-country
-         query, merge the official pins, and move each country's LATEST.
+         query, check it against an all-country coverage query, merge the
+         official pins, and move each country's LATEST.
 
 Usage:
     gigameter-build-ledger [--country XXX]
@@ -274,12 +275,12 @@ def _check_coverage(ledger: pd.DataFrame, coverage_by_month: List[Dict[str, Any]
     }
     differences = []
     for month in sorted(set(rows.index) | set(expected)):
-        actual = (int(rows.get(month, 0)), int(schools.get(month, 0)))
-        wanted = expected.get(month, (0, 0))
-        if actual != wanted:
+        ledger_rows, ledger_schools = int(rows.get(month, 0)), int(schools.get(month, 0))
+        query_rows, query_schools = expected.get(month, (0, 0))
+        if (ledger_rows, ledger_schools) != (query_rows, query_schools):
             differences.append(
-                f"{month}: ledger {actual[0]} rows and {actual[1]} schools, "
-                f"coverage query {wanted[0]} and {wanted[1]}"
+                f"{month}: ledger {ledger_rows} rows and {ledger_schools} schools, "
+                f"coverage query {query_rows} and {query_schools}"
             )
     if differences:
         raise LedgerContractError(
@@ -325,7 +326,8 @@ def build_ledgers(
     country: Optional[str] = None,
 ) -> RunSummary:
     """
-    Build a ledger, pins snapshot, and manifest for every country in one query.
+    Build a ledger, pins snapshot, and manifest for every country from one
+    ledger query, with coverage by month_utc from one coverage query.
 
     Args:
         source: Runs the all-country ledger and coverage queries.
