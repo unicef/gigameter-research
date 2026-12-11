@@ -211,6 +211,7 @@ def _assert_previous_latest_kept(root: Path, iso3: str) -> None:
 
 COUNTRY_FAILURES = {
     "cast failure": ({"bssid_count": "many"}, "bssid_count"),
+    "text in a float column": ({"detected_location_accuracy": "25.0"}, "detected_location_accuracy"),
     "duplicate measurement_id from two BSSIDs": (
         {"measurement_id": 3, "detected_wifi_bssid": "00:00:5e:00:53:02"},
         "measurement_id",
@@ -218,6 +219,8 @@ COUNTRY_FAILURES = {
     "null detected_latitude": ({"detected_latitude": None}, "detected_latitude"),
     "null detected_longitude": ({"detected_longitude": None}, "detected_longitude"),
     "latitude above 90": ({"detected_latitude": 90.5}, "detected_latitude"),
+    "latitude below -90": ({"detected_latitude": -90.5}, "detected_latitude"),
+    "longitude above 180": ({"detected_longitude": 180.5}, "detected_longitude"),
     "longitude below -180": ({"detected_longitude": -180.5}, "detected_longitude"),
     "app_version below 2.0.2": ({"app_version": "2.0.1"}, "app_version"),
     "app_version shorter than 2.0.2": ({"app_version": "2.0"}, "app_version"),
@@ -256,26 +259,33 @@ def test_a_country_breaking_the_ledger_contract_is_skipped_and_keeps_its_latest(
     assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
 
 
-FRAME_FAILURES = {
+WHOLE_FRAME_FAILURES = {
     "missing column": (lambda frame: frame.drop(columns=["ssid_source"]), "ssid_source"),
     "extra column": (
         lambda frame: frame.assign(detected_location_distance=1.0),
         "detected_location_distance",
     ),
-    "derived date": (lambda frame: frame.assign(date="2026-11-01"), "date"),
-    "derived tz_name": (lambda frame: frame.assign(tz_name="UTC"), "tz_name"),
-    "derived local_hour": (lambda frame: frame.assign(local_hour=8), "local_hour"),
+    "derived date": (lambda frame: frame.assign(date="2026-11-01"), "derived columns in the ledger: date"),
+    "derived tz_name": (lambda frame: frame.assign(tz_name="UTC"), "derived columns in the ledger: tz_name"),
+    "derived local_hour": (
+        lambda frame: frame.assign(local_hour=8),
+        "derived columns in the ledger: local_hour",
+    ),
     "derived is_operational_hours": (
         lambda frame: frame.assign(is_operational_hours=True),
-        "is_operational_hours",
+        "derived columns in the ledger: is_operational_hours",
+    ),
+    "text float column": (
+        lambda frame: frame.assign(detected_location_accuracy="25.0"),
+        "detected_location_accuracy",
     ),
 }
 
 
 @pytest.mark.parametrize(
-    ("change", "reason"), FRAME_FAILURES.values(), ids=FRAME_FAILURES.keys()
+    ("change", "reason"), WHOLE_FRAME_FAILURES.values(), ids=WHOLE_FRAME_FAILURES.keys()
 )
-def test_a_column_set_off_the_declared_schema_fails_every_country(tmp_path, change, reason):
+def test_a_frame_wide_contract_break_fails_every_country(tmp_path, change, reason):
     summary = _rebuild_later_from(tmp_path, change(_ledger_rows()))
 
     assert summary.built == {}

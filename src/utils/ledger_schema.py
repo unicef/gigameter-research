@@ -50,6 +50,7 @@ class LedgerContractError(ValueError):
 
 
 def _has_naive_timestamps(column: pd.Series) -> bool:
+    """Whether `column` holds any timestamp without a time zone."""
     if isinstance(column.dtype, pd.DatetimeTZDtype):
         return False
     if pd.api.types.is_datetime64_dtype(column.dtype):
@@ -69,7 +70,10 @@ def _cast_column(column: pd.Series, field: pa.Field) -> pa.Array:
         raise LedgerContractError(f"{field.name} has timestamps without a time zone")
     values = column.astype(object) if isinstance(column.dtype, pd.StringDtype) else column
     if pa.types.is_floating(field.type) and values.dtype == object:
-        values = values.map(lambda value: float(value) if isinstance(value, Decimal) else value)
+        values = pd.Series(
+            [float(value) if isinstance(value, Decimal) else value for value in values],
+            dtype=object,
+        )
     try:
         return pa.array(values, type=field.type, from_pandas=True)
     except (pa.ArrowInvalid, pa.ArrowTypeError) as exc:
