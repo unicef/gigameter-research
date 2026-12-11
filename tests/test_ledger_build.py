@@ -271,15 +271,18 @@ def test_the_manifest_records_the_python_and_library_versions_of_the_build(tmp_p
     assert all(isinstance(version, str) and version for version in versions.values())
 
 
-def test_the_schema_hash_follows_column_names_types_and_order_only():
+def test_the_schema_hash_follows_column_names_types_nullability_and_order_only():
     declared = schema_sha256(LEDGER_SCHEMA)
-    retyped = LEDGER_SCHEMA.set(0, pa.field("measurement_id", pa.string()))
-    renamed = LEDGER_SCHEMA.set(0, pa.field("id", pa.int64()))
-    reordered = pa.schema(list(LEDGER_SCHEMA)[::-1])
+    changed = (
+        LEDGER_SCHEMA.set(0, pa.field("measurement_id", pa.string())),
+        LEDGER_SCHEMA.set(0, pa.field("id", pa.int64())),
+        LEDGER_SCHEMA.set(0, pa.field("measurement_id", pa.int64(), nullable=False)),
+        pa.schema(list(LEDGER_SCHEMA)[::-1]),
+    )
 
     assert re.fullmatch(r"[0-9a-f]{64}", declared)
     assert schema_sha256(LEDGER_SCHEMA.with_metadata({b"note": b"x"})) == declared
-    assert len({declared, *map(schema_sha256, (retyped, renamed, reordered))}) == 4
+    assert len({declared, *map(schema_sha256, changed)}) == 1 + len(changed)
 
 
 def test_the_manifest_schema_is_valid_json_schema():
@@ -330,6 +333,9 @@ MANIFEST_BREAKS = {
     "null row warning": [_set("warnings/null_device_id_rows", None)],
     "missing library version": [_drop("versions/trino")],
     "null library version": [_set("versions/pytz", None)],
+    "library version that is neither a version nor not installed": [
+        _set("versions/trino", "unknown"),
+    ],
     "diff hash on a clean build": [_set("git/diff_sha256", "d" * 64)],
     "dirty build without a diff hash": [
         _set("git/dirty", True), _set("build_id", BUILD_ID + "-dirty"),

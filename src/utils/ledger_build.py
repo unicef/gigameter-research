@@ -39,8 +39,19 @@ from src.utils.ledger_pins import (
     PinsStore,
     PinsTableMissingError,
 )
-from src.utils.ledger_manifest import COMPARISON_FIELDS, MANIFEST_VERSION, MONTH_UTC_NOTE
-from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema, schema_sha256
+from src.utils.ledger_manifest import (
+    COMPARISON_FIELDS,
+    MANIFEST_VERSION,
+    MONTH_UTC_NOTE,
+    NOT_INSTALLED,
+    VERSIONED_DISTRIBUTIONS,
+)
+from src.utils.ledger_schema import (
+    SORT_KEY,
+    LedgerContractError,
+    cast_to_ledger_schema,
+    schema_sha256,
+)
 from src.utils.ledger_source import LedgerSource, SourceResult, TrinoSource
 from src.utils.ledger_store import (
     LATEST_FILE,
@@ -63,17 +74,7 @@ WATCHED_FOLDERS = ("sql", "src")
 MIN_APP_VERSION = "2.0.2"
 VERSION_PREFIX = re.compile(r"^[0-9]+(\.[0-9]+)*")
 LOCK_FILE = ".build.lock"
-SORT_KEY = "created_timestamp"
 PIN_COLUMNS = ("latitude", "longitude")
-VERSIONED_DISTRIBUTIONS = {
-    "pandas": "pandas",
-    "pyarrow": "pyarrow",
-    "timezonefinder": "timezonefinder",
-    "pytz": "pytz",
-    "delta_sharing": "delta-sharing",
-    "trino": "trino",
-}
-NOT_INSTALLED = "not installed"
 REQUIRED_ENVIRONMENT = (
     "TRINO_HOST",
     "TRINO_PORT",
@@ -175,14 +176,14 @@ def _library_versions() -> Dict[str, str]:
     return versions
 
 
-def _query_provenance(path: Path, sql: bytes, result: SourceResult) -> Dict[str, Any]:
-    """The SQL file a query ran, its sha256, and the query's Trino ID and elapsed time."""
-    return {
-        "file": path.relative_to(REPO_ROOT).as_posix(),
-        "sha256": hashlib.sha256(sql).hexdigest(),
-        "query_id": result.stats.query_id,
-        "trino_elapsed_s": result.stats.trino_elapsed_s,
-    }
+def _sql_file(path: Path, sql: bytes) -> Dict[str, str]:
+    """A SQL file's repository path and the sha256 of the bytes that ran."""
+    return {"file": path.relative_to(REPO_ROOT).as_posix(), "sha256": hashlib.sha256(sql).hexdigest()}
+
+
+def _query_stats(result: SourceResult) -> Dict[str, Any]:
+    """A query's Trino ID and Trino elapsed time."""
+    return {"query_id": result.stats.query_id, "trino_elapsed_s": result.stats.trino_elapsed_s}
 
 
 def _parquet_bytes(table: pa.Table) -> bytes:
@@ -681,16 +682,14 @@ def _build_countries(
     result = source.fetch(ledger_sql.decode(), params, build_id=build_id)
     coverage_sql = COVERAGE_SQL.read_bytes()
     coverage = source.fetch(coverage_sql.decode(), params, build_id=build_id)
-    ledger_query = _query_provenance(LEDGER_SQL, ledger_sql, result)
     run_provenance = {
-        "sql": {"file": ledger_query["file"], "sha256": ledger_query["sha256"], "params": sql_params},
+        "sql": {**_sql_file(LEDGER_SQL, ledger_sql), "params": sql_params},
         "source": {
             "kind": source.kind,
-            "query_id": ledger_query["query_id"],
-            "trino_elapsed_s": ledger_query["trino_elapsed_s"],
+            **_query_stats(result),
             "download_s": result.stats.download_s,
         },
-        "coverage_query": _query_provenance(COVERAGE_SQL, coverage_sql, coverage),
+        "coverage_query": {**_sql_file(COVERAGE_SQL, coverage_sql), **_query_stats(coverage)},
     }
     versions = _library_versions()
     coverage_by_country = _coverage_by_country(coverage.frame)

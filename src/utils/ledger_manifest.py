@@ -17,6 +17,8 @@ Usage:
 
 from typing import Any, Dict, Iterable
 
+from src.utils.ledger_schema import SORT_KEY
+
 MANIFEST_VERSION = 1
 MONTH_UTC_NOTE = (
     "month_utc is a UTC calendar month, for coverage and provenance only, "
@@ -29,6 +31,15 @@ COMPARISON_FIELDS = (
     "pins_added",
     "pins_removed",
 )
+VERSIONED_DISTRIBUTIONS = {
+    "pandas": "pandas",
+    "pyarrow": "pyarrow",
+    "timezonefinder": "timezonefinder",
+    "pytz": "pytz",
+    "delta_sharing": "delta-sharing",
+    "trino": "trino",
+}
+NOT_INSTALLED = "not installed"
 
 _BUILD_ID = {"type": "string", "pattern": r"^[0-9]{8}T[0-9]{6}Z-[0-9a-f]+(-dirty)?$"}
 _DIRTY_BUILD_ID = {"pattern": r"-dirty$"}
@@ -40,7 +51,15 @@ _COUNT = {"type": "integer", "minimum": 0}
 _SECONDS = {"type": "number", "minimum": 0}
 
 
+_VERSION = {
+    "type": "string",
+    "pattern": rf"^({NOT_INSTALLED}|[0-9]\S*)$",
+    "description": f"The installed version, or {NOT_INSTALLED!r} when the library is missing.",
+}
+
+
 def _nullable(schema: Dict[str, Any], description: str) -> Dict[str, Any]:
+    """`schema` that also accepts null, with `description` saying when it is null."""
     return {**schema, "type": [schema["type"], "null"], "description": description}
 
 
@@ -55,13 +74,9 @@ def _record(fields: Dict[str, Any], *, optional: Iterable[str] = ()) -> Dict[str
     }
 
 
-def _query(**extra: Any) -> Dict[str, Any]:
-    return _record(
-        {"file": _TEXT, "sha256": _SHA256, "query_id": _TEXT, "trino_elapsed_s": _SECONDS, **extra}
-    )
-
-
-_COMPARED = "Null together on a country's first build or when its previous build is unreadable."
+_NULL_ON_FIRST_BUILD = (
+    "Null together on a country's first build or when its previous build is unreadable."
+)
 
 _WARNINGS = {
     **_record(
@@ -73,12 +88,18 @@ _WARNINGS = {
             "rows_vs_previous": _nullable(
                 {"type": "integer"},
                 "This build's ledger rows minus the previous build's (current - previous), "
-                "so a drop is negative. " + _COMPARED,
+                "so a drop is negative. " + _NULL_ON_FIRST_BUILD,
             ),
-            "pins_moved": _nullable(_COUNT, "Schools whose pin moved more than PIN_MATCH_M. " + _COMPARED),
-            "pins_added": _nullable(_COUNT, "Schools new to the pins snapshot. " + _COMPARED),
-            "pins_removed": _nullable(_COUNT, "Schools gone from the pins snapshot. " + _COMPARED),
-            "previous_build_id": _nullable(_BUILD_ID, "The LATEST build compared against. " + _COMPARED),
+            "pins_moved": _nullable(
+                _COUNT, "Schools whose pin moved more than PIN_MATCH_M. " + _NULL_ON_FIRST_BUILD
+            ),
+            "pins_added": _nullable(_COUNT, "Schools new to the pins snapshot. " + _NULL_ON_FIRST_BUILD),
+            "pins_removed": _nullable(
+                _COUNT, "Schools gone from the pins snapshot. " + _NULL_ON_FIRST_BUILD
+            ),
+            "previous_build_id": _nullable(
+                _BUILD_ID, "The LATEST build compared against. " + _NULL_ON_FIRST_BUILD
+            ),
             "pins_version_unavailable": {
                 "type": "boolean",
                 "description": "True exactly when pins.delta_table_version is null.",
@@ -135,7 +156,9 @@ MANIFEST_SCHEMA: Dict[str, Any] = {
                     },
                 }
             ),
-            "coverage_query": _query(),
+            "coverage_query": _record(
+                {"file": _TEXT, "sha256": _SHA256, "query_id": _TEXT, "trino_elapsed_s": _SECONDS}
+            ),
             "pins": _record(
                 {
                     "delta_table_version": _nullable(
@@ -152,7 +175,7 @@ MANIFEST_SCHEMA: Dict[str, Any] = {
                     "rows": _COUNT,
                     "sha256": _SHA256,
                     "schema_sha256": _SHA256,
-                    "sorted_by": {"const": "created_timestamp"},
+                    "sorted_by": {"const": SORT_KEY},
                 }
             ),
             "coverage_by_month": {
@@ -175,18 +198,7 @@ MANIFEST_SCHEMA: Dict[str, Any] = {
             "notes": _record({"month_utc": {"const": MONTH_UTC_NOTE}}),
             "warnings": _WARNINGS,
             "versions": _record(
-                {
-                    name: _TEXT
-                    for name in (
-                        "python",
-                        "pandas",
-                        "pyarrow",
-                        "timezonefinder",
-                        "pytz",
-                        "delta_sharing",
-                        "trino",
-                    )
-                }
+                {name: _VERSION for name in ("python", *VERSIONED_DISTRIBUTIONS)}
             ),
         }
     ),

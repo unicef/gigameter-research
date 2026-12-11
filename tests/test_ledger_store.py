@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from jsonschema import Draft202012Validator
 from ledger_fixtures import coverage_row, ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
+from src.utils.ledger_manifest import MANIFEST_SCHEMA
 from src.utils.ledger_source import QueryStats, SourceResult
 from src.utils.ledger_store import LedgerNotFoundError, ledger_root, list_countries, resolve_ledger
 
@@ -126,6 +128,7 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
     assert build.build_id == summary.build_id == NEW_BUILD
     assert build.ledger_path == summary.built[COUNTRY_A] / "ledger.parquet"
     assert build.manifest["country_iso3"] == COUNTRY_A
+    Draft202012Validator(MANIFEST_SCHEMA).validate(build.manifest)
     assert pd.read_parquet(build.pins_path)["school_id_giga"].tolist() == ["school-a1"]
 
 

@@ -43,6 +43,7 @@ LEDGER_SCHEMA = pa.schema(
         ("govt_longitude", pa.float64()),
     ]
 )
+SORT_KEY = "created_timestamp"
 DERIVED_COLUMNS = ("date", "tz_name", "is_operational_hours")
 DERIVED_PREFIX = "local_"
 
