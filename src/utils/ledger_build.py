@@ -22,11 +22,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from src.utils.data_loader import prepare_schools_frame
+from src.spatial_intelligence.geo import haversine_m
+from src.utils.data_loader import PIN_MATCH_M, prepare_schools_frame
 from src.utils.ledger_pins import (
     DeltaPinsStore,
     DeltaUnavailableError,
@@ -35,6 +37,7 @@ from src.utils.ledger_pins import (
 )
 from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
 from src.utils.ledger_source import LedgerSource, TrinoSource
+from src.utils.ledger_store import LEDGER_DIR_ENV, Build, LedgerNotFoundError, resolve_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +77,12 @@ class RunSummary:
     data_as_of: str
     built: Dict[str, Path]
     failed: Dict[str, str]
+    skipped: Dict[str, str]
+    rows_null_iso3: int
 
     @property
     def exit_status(self) -> int:
-        """1 when any country failed its checks, else 0."""
+        """1 when any country failed its checks, else 0. A skipped country does not fail the run."""
         return 1 if self.failed else 0
 
     def report(self) -> str:
@@ -85,6 +90,12 @@ class RunSummary:
         lines = [f"build_id {self.build_id}, data_as_of {self.data_as_of}"]
         lines += [f"{iso3}: {path}" for iso3, path in self.built.items()]
         lines += [f"{iso3} failed: {reason}" for iso3, reason in self.failed.items()]
+        lines += [f"{iso3} skipped: {reason}" for iso3, reason in self.skipped.items()]
+        if self.rows_null_iso3:
+            lines.append(
+                f"rows_null_iso3: {self.rows_null_iso3} rows have a null iso3_code "
+                "and belong to no country"
+            )
         if not self.built:
             lines.append("No country was built.")
         return "\n".join(lines)
@@ -191,6 +202,96 @@ def _count_pin_gaps(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
     return gaps
 
 
+def _count_row_warnings(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
+    """Count the rows with a null device_id and with detected coordinates of exactly (0, 0)."""
+    counts = {
+        "null_device_id_rows": int(ledger["device_id"].isna().sum()),
+        "zero_zero_rows": int(
+            ((ledger["detected_latitude"] == 0) & (ledger["detected_longitude"] == 0)).sum()
+        ),
+    }
+    if counts["null_device_id_rows"]:
+        logger.warning("%s: %d rows have a null device_id", iso3, counts["null_device_id_rows"])
+    if counts["zero_zero_rows"]:
+        logger.warning(
+            "%s: %d rows have detected coordinates of exactly (0, 0)", iso3, counts["zero_zero_rows"]
+        )
+    return counts
+
+
+def _previous_build(ledger_root: Path, iso3: str) -> Optional[Build]:
+    """The build the country's LATEST names before this run moves it, or None if it has none."""
+    try:
+        return resolve_ledger(iso3, environ={LEDGER_DIR_ENV: str(ledger_root)})
+    except LedgerNotFoundError:
+        return None
+
+
+def _pins_by_school(snapshot: pd.DataFrame) -> pd.DataFrame:
+    """A pins snapshot's govt pins indexed by school ID, without schools lacking an ID."""
+    pins = prepare_schools_frame(snapshot)
+    return pins.dropna(subset=["school_id_giga"]).set_index("school_id_giga")
+
+
+def _count_pin_changes(previous: pd.DataFrame, current: pd.DataFrame) -> Dict[str, int]:
+    """
+    Count the schools in both snapshots whose pin moved more than
+    `PIN_MATCH_M`, and the schools added to or removed from the snapshot.
+    """
+    before, after = _pins_by_school(previous), _pins_by_school(current)
+    kept = before.index.intersection(after.index)
+    distance = haversine_m(
+        before.loc[kept, "govt_latitude"],
+        before.loc[kept, "govt_longitude"],
+        after.loc[kept, "govt_latitude"],
+        after.loc[kept, "govt_longitude"],
+    )
+    return {
+        "pins_moved": int((np.asarray(distance) > PIN_MATCH_M).sum()),
+        "pins_added": len(after.index.difference(before.index)),
+        "pins_removed": len(before.index.difference(after.index)),
+    }
+
+
+def _compare_with_previous(
+    previous: Optional[Build], rows: int, snapshot: pd.DataFrame, iso3: str
+) -> Dict[str, Any]:
+    """
+    Changes since the country's previous LATEST, all null on its first build.
+
+    `rows_vs_previous` is this build's row count minus the previous build's,
+    so a drop is negative and logged as a warning naming the previous build.
+    """
+    if previous is None:
+        return dict.fromkeys(
+            ("rows_vs_previous", "pins_moved", "pins_added", "pins_removed", "previous_build_id")
+        )
+    rows_vs_previous = rows - int(previous.manifest["ledger"]["rows"])
+    if rows_vs_previous < 0:
+        logger.warning(
+            "%s: %d fewer rows than the previous LATEST, build %s",
+            iso3,
+            -rows_vs_previous,
+            previous.build_id,
+        )
+    pin_changes = _count_pin_changes(pd.read_parquet(previous.pins_path), snapshot)
+    if any(pin_changes.values()):
+        logger.warning(
+            "%s: since build %s, %d pins moved more than %s m, %d were added, and %d removed",
+            iso3,
+            previous.build_id,
+            pin_changes["pins_moved"],
+            PIN_MATCH_M,
+            pin_changes["pins_added"],
+            pin_changes["pins_removed"],
+        )
+    return {
+        "rows_vs_previous": rows_vs_previous,
+        **pin_changes,
+        "previous_build_id": previous.build_id,
+    }
+
+
 def _version_key(version: Any) -> Optional[Tuple[int, ...]]:
     """The integer array the SQL compares app versions by, or None if unparseable."""
     match = VERSION_PREFIX.match(version) if isinstance(version, str) else None
@@ -260,22 +361,34 @@ def _coverage_by_country(coverage: pd.DataFrame) -> Dict[str, List[Dict[str, Any
     }
 
 
-def _check_coverage(ledger: pd.DataFrame, coverage_by_month: List[Dict[str, Any]]) -> None:
+def _ledger_counts_by_month(ledger: pd.DataFrame) -> Dict[str, Tuple[int, int]]:
+    """The ledger's rows and distinct schools per month_utc."""
+    months = ledger["created_timestamp"].dt.strftime("%Y-%m")
+    rows = months.value_counts()
+    schools = ledger.groupby(months)["school_id_giga"].nunique()
+    return {month: (int(rows[month]), int(schools[month])) for month in rows.index}
+
+
+def _check_coverage(
+    ledger_counts: Mapping[str, Tuple[int, int]], coverage_by_month: List[Dict[str, Any]]
+) -> None:
     """
     Raise `LedgerContractError` when the ledger's rows or distinct schools in
     any month_utc differ from the coverage query's `rows_with_coords` or
     `schools_with_coords`.
+
+    Args:
+        ledger_counts: The ledger's rows and distinct schools per month_utc;
+            empty for a country the ledger query did not return.
+        coverage_by_month: The country's manifest `coverage_by_month` entries.
     """
-    months = ledger["created_timestamp"].dt.strftime("%Y-%m")
-    rows = months.value_counts()
-    schools = ledger.groupby(months)["school_id_giga"].nunique()
     expected = {
         entry["month_utc"]: (entry["rows_with_coords"], entry["schools_with_coords"])
         for entry in coverage_by_month
     }
     differences = []
-    for month in sorted(set(rows.index) | set(expected)):
-        ledger_rows, ledger_schools = int(rows.get(month, 0)), int(schools.get(month, 0))
+    for month in sorted(set(ledger_counts) | set(expected)):
+        ledger_rows, ledger_schools = ledger_counts.get(month, (0, 0))
         query_rows, query_schools = expected.get(month, (0, 0))
         if (ledger_rows, ledger_schools) != (query_rows, query_schools):
             differences.append(
@@ -339,9 +452,11 @@ def build_ledgers(
 
     Returns:
         The shared build_id, the data_as_of cutoff, the build folder of every
-        country built, and the reason for every country that failed its
-        checks or had no usable pins table. A failed country gets no build
-        folder and keeps its LATEST.
+        country built, the reason for every country that failed its checks
+        or had no usable pins table, every coverage-query country with no
+        rows with coordinates, and the count of rows with a null iso3_code.
+        A failed or skipped country gets no build folder and keeps its LATEST.
+        Each manifest's warnings compare against the country's previous LATEST.
 
     Raises:
         DeltaUnavailableError: Delta Sharing is unreachable or refuses the
@@ -363,11 +478,26 @@ def build_ledgers(
     }
     coverage_by_country = _coverage_by_country(coverage.frame)
     frame = result.frame
-    if country:
-        frame = frame[_country_codes(frame) == country.upper()]
+    rows_null_iso3 = int(frame["iso3_code"].isna().sum())
+    if rows_null_iso3:
+        logger.warning("%d rows have a null iso3_code and belong to no country", rows_null_iso3)
+    wanted = country.upper() if country else None
+    if wanted:
+        frame = frame[_country_codes(frame) == wanted]
 
     countries = {iso3: rows for iso3, rows in frame.groupby(_country_codes(frame), sort=True)}
     failed: Dict[str, str] = {}
+    skipped: Dict[str, str] = {}
+    for iso3 in sorted(set(coverage_by_country) - set(countries)):
+        if wanted and iso3 != wanted:
+            continue
+        try:
+            _check_coverage({}, coverage_by_country[iso3])
+        except LedgerContractError as exc:
+            failed[iso3] = str(exc)
+        else:
+            skipped[iso3] = "no rows with coordinates"
+
     pins: Dict[str, _Pins] = {}
     for iso3 in countries:
         try:
@@ -384,7 +514,7 @@ def build_ledgers(
             ledger_frame = ledger.to_pandas()
             _check_ledger(ledger_frame, iso3=iso3, data_as_of=pd.Timestamp(started))
             coverage_by_month = coverage_by_country.get(iso3, [])
-            _check_coverage(ledger_frame, coverage_by_month)
+            _check_coverage(_ledger_counts_by_month(ledger_frame), coverage_by_month)
         except LedgerContractError as exc:
             failed[iso3] = str(exc)
             continue
@@ -407,13 +537,29 @@ def build_ledgers(
             },
             "ledger": {"rows": ledger.num_rows},
             "coverage_by_month": coverage_by_month,
-            "warnings": pin_gaps,
+            "warnings": {
+                **pin_gaps,
+                **_count_row_warnings(ledger_frame, iso3),
+                **_compare_with_previous(
+                    _previous_build(ledger_root, iso3),
+                    ledger.num_rows,
+                    country_pins.snapshot,
+                    iso3,
+                ),
+            },
         }
         built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_parquet, manifest)
 
     for iso3 in built:
         _point_latest(ledger_root / iso3, build_id)
-    return RunSummary(build_id=build_id, data_as_of=data_as_of, built=built, failed=failed)
+    return RunSummary(
+        build_id=build_id,
+        data_as_of=data_as_of,
+        built=built,
+        failed=failed,
+        skipped=skipped,
+        rows_null_iso3=rows_null_iso3,
+    )
 
 
 def missing_environment(environ: Mapping[str, str]) -> List[str]:

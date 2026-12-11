@@ -31,6 +31,17 @@ BUILD_ID = "20261210T171500Z-abc1234"
 LATER = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
 LATER_ID = "20261211T090000Z-abc1234"
 BUILD_FILES = {"ledger.parquet", "pins.parquet", "manifest.json"}
+FIRST_BUILD_WARNINGS = {
+    "schools_without_pin": 0,
+    "rows_without_pin": 0,
+    "null_device_id_rows": 0,
+    "zero_zero_rows": 0,
+    "rows_vs_previous": None,
+    "pins_moved": None,
+    "pins_added": None,
+    "pins_removed": None,
+    "previous_build_id": None,
+}
 
 
 def _ledger_rows(**first_row) -> pd.DataFrame:
@@ -185,7 +196,7 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
             {"month_utc": "2026-10", "rows_total": 2, "rows_with_coords": 2,
              "schools_any": 1, "schools_with_coords": 1},
         ],
-        "warnings": {"schools_without_pin": 0, "rows_without_pin": 0},
+        "warnings": FIRST_BUILD_WARNINGS,
     }
 
 
@@ -644,15 +655,11 @@ def test_schools_without_a_pin_get_null_govt_pins_and_are_counted(tmp_path, capl
     no_pin = ledger[ledger["school_id_giga"] == "school-a2"]
     assert len(no_pin) == 1
     assert no_pin["govt_latitude"].isna().all() and no_pin["govt_longitude"].isna().all()
-    assert _manifest(tmp_path, COUNTRY_A)["warnings"] == {
-        "schools_without_pin": 1,
-        "rows_without_pin": 1,
-    }
+    warnings = _manifest(tmp_path, COUNTRY_A)["warnings"]
+    assert (warnings["schools_without_pin"], warnings["rows_without_pin"]) == (1, 1)
     assert any(COUNTRY_A in r.message and "no pin" in r.message for r in caplog.records)
-    assert _manifest(tmp_path, COUNTRY_B)["warnings"] == {
-        "schools_without_pin": 0,
-        "rows_without_pin": 0,
-    }
+    warnings = _manifest(tmp_path, COUNTRY_B)["warnings"]
+    assert (warnings["schools_without_pin"], warnings["rows_without_pin"]) == (0, 0)
 
 
 def test_out_of_range_and_zero_zero_pins_are_counted_as_pin_warnings(tmp_path):
@@ -760,3 +767,159 @@ def test_a_ledger_disagreeing_with_the_coverage_query_fails_the_country(
     assert summary.exit_status != 0
     _assert_previous_latest_kept(tmp_path, COUNTRY_A)
     assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
+
+
+def test_a_first_build_records_null_comparisons_with_a_previous_build(tmp_path):
+    summary = _build(tmp_path)
+
+    assert summary.exit_status == 0
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        assert _manifest(tmp_path, iso3)["warnings"] == FIRST_BUILD_WARNINGS
+
+
+def test_rows_with_a_null_device_id_or_zero_zero_coordinates_are_counted(tmp_path, caplog):
+    frame = pd.DataFrame(
+        [
+            ledger_row(1, COUNTRY_A, "school-a1", "2026-11-01T08:00:00", device_id=None),
+            ledger_row(2, COUNTRY_A, "school-a2", "2026-11-02T08:00:00", device_id=None,
+                       detected_latitude=0.0, detected_longitude=0.0),
+            ledger_row(3, COUNTRY_A, "school-a1", "2026-11-03T08:00:00",
+                       detected_latitude=0.0, detected_longitude=20.0),
+            ledger_row(4, COUNTRY_B, "school-b1", "2026-10-04T08:00:00"),
+            ledger_row(5, COUNTRY_B, "school-b1", "2026-10-05T08:00:00"),
+        ]
+    )
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, source=FakeSource(frame))
+
+    assert summary.exit_status == 0
+    warnings = _manifest(tmp_path, COUNTRY_A)["warnings"]
+    assert (warnings["null_device_id_rows"], warnings["zero_zero_rows"]) == (2, 1)
+    assert any(COUNTRY_A in r.message and "device_id" in r.message for r in caplog.records)
+    assert any(COUNTRY_A in r.message and "(0, 0)" in r.message for r in caplog.records)
+    warnings = _manifest(tmp_path, COUNTRY_B)["warnings"]
+    assert (warnings["null_device_id_rows"], warnings["zero_zero_rows"]) == (0, 0)
+
+
+def test_a_drop_in_rows_against_the_previous_latest_is_recorded_and_warned(tmp_path, caplog):
+    _build(tmp_path)
+    frame = _ledger_rows()
+    frame = frame[frame["measurement_id"] != 1]
+    coverage = _coverage((COUNTRY_A, "2026-11", 4, 2, 3, 2), (COUNTRY_B, "2026-10", 2, 2, 1, 1))
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, source=FakeSource(frame, coverage), started=LATER)
+
+    assert summary.exit_status == 0
+    warnings = _manifest(tmp_path, COUNTRY_A, LATER_ID)["warnings"]
+    assert (warnings["rows_vs_previous"], warnings["previous_build_id"]) == (-1, BUILD_ID)
+    assert any(
+        COUNTRY_A in r.message and BUILD_ID in r.message and "fewer rows" in r.message
+        for r in caplog.records
+    )
+    warnings = _manifest(tmp_path, COUNTRY_B, LATER_ID)["warnings"]
+    assert (warnings["rows_vs_previous"], warnings["previous_build_id"]) == (0, BUILD_ID)
+    assert not any(COUNTRY_B in r.message and "fewer rows" in r.message for r in caplog.records)
+
+
+def test_pins_moved_added_and_removed_since_the_previous_build_are_counted(tmp_path, caplog):
+    _build(tmp_path)
+    delta = _delta()
+    delta.tables[COUNTRY_A] = _pins(
+        ("school-a1", 10.011, 20.001),
+        ("school-a2", 10.0020001, 20.002),
+        ("school-a4", 10.004, 20.004),
+        ("school-a5", 10.005, 20.005),
+    )
+    delta.tables[COUNTRY_B] = delta.tables[COUNTRY_B].rename(
+        columns={"school_id_giga": "giga_id_school"}
+    )
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, delta=delta, started=LATER)
+
+    assert summary.exit_status == 0
+    warnings = _manifest(tmp_path, COUNTRY_A, LATER_ID)["warnings"]
+    assert (warnings["pins_moved"], warnings["pins_added"], warnings["pins_removed"]) == (1, 2, 1)
+    assert warnings["previous_build_id"] == BUILD_ID
+    assert any(COUNTRY_A in r.message and "pins" in r.message for r in caplog.records)
+    warnings = _manifest(tmp_path, COUNTRY_B, LATER_ID)["warnings"]
+    assert (warnings["pins_moved"], warnings["pins_added"], warnings["pins_removed"]) == (0, 0, 0)
+
+
+def _country_a_rows() -> pd.DataFrame:
+    frame = _ledger_rows()
+    return frame[frame["iso3_code"] == COUNTRY_A]
+
+
+def test_a_country_without_rows_with_coordinates_is_skipped_without_a_folder(tmp_path):
+    coverage = _coverage(
+        (COUNTRY_A, "2026-11", 5, 3, 3, 2),
+        (COUNTRY_B, "2026-09", 4, 0, 2, 0),
+        (COUNTRY_B, "2026-10", 1, 0, 1, 0),
+    )
+
+    summary = _build(tmp_path, source=FakeSource(_country_a_rows(), coverage))
+
+    assert summary.skipped == {COUNTRY_B: "no rows with coordinates"}
+    assert summary.failed == {}
+    assert summary.exit_status == 0
+    assert sorted(summary.built) == [COUNTRY_A]
+    assert not (tmp_path / COUNTRY_B).exists()
+    assert any(
+        COUNTRY_B in line and "skipped" in line and "no rows with coordinates" in line
+        for line in summary.report().splitlines()
+    )
+
+
+def test_the_country_filter_skips_no_other_country(tmp_path):
+    coverage = _coverage((COUNTRY_A, "2026-11", 5, 3, 3, 2), (COUNTRY_B, "2026-10", 1, 0, 1, 0))
+
+    summary = _build(tmp_path, source=FakeSource(_country_a_rows(), coverage), country=COUNTRY_A)
+
+    assert summary.skipped == {}
+    assert sorted(summary.built) == [COUNTRY_A]
+
+
+def test_a_coverage_country_with_coordinates_missing_from_the_ledger_fails_check_9(tmp_path):
+    _build(tmp_path)
+
+    summary = _build(tmp_path, source=FakeSource(_country_a_rows()), started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_B]
+    reason = summary.failed[COUNTRY_B]
+    assert "coverage query" in reason and "2026-10" in reason and "rerun" in reason
+    assert summary.skipped == {}
+    assert summary.exit_status != 0
+    _assert_previous_latest_kept(tmp_path, COUNTRY_B)
+    assert (tmp_path / COUNTRY_A / "LATEST").read_text() == LATER_ID + "\n"
+
+
+def test_rows_with_a_null_iso3_code_are_counted_and_warned_in_the_run_summary(tmp_path, caplog):
+    frame = pd.concat(
+        [
+            _ledger_rows(),
+            pd.DataFrame([
+                ledger_row(6, COUNTRY_A, "school-x1", "2026-11-05T08:00:00", iso3_code=None),
+                ledger_row(7, COUNTRY_A, "school-x2", "2026-11-06T08:00:00", iso3_code=None),
+            ]),
+        ],
+        ignore_index=True,
+    )
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, source=FakeSource(frame))
+
+    assert summary.rows_null_iso3 == 2
+    assert summary.exit_status == 0
+    assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
+    assert any("rows_null_iso3" in line and "2" in line for line in summary.report().splitlines())
+    assert any("iso3_code" in r.message for r in caplog.records)
+
+
+def test_a_run_without_null_iso3_codes_counts_zero(tmp_path):
+    summary = _build(tmp_path)
+
+    assert summary.rows_null_iso3 == 0
+    assert "rows_null_iso3" not in summary.report()
