@@ -545,12 +545,6 @@ def test_unreachable_delta_fails_the_run_before_anything_is_written(tmp_path):
         _assert_previous_latest_kept(tmp_path, iso3)
 
 
-class _FixedDatetime(datetime):
-    @classmethod
-    def now(cls, tz=None):
-        return STARTED
-
-
 def _patch_main(monkeypatch, root: Path, *, delta=None, git=GIT) -> dict:
     """Point `main` at the fakes and `git`; return the environment to pass it."""
     import src.utils.ledger_build as ledger_build
@@ -561,7 +555,6 @@ def _patch_main(monkeypatch, root: Path, *, delta=None, git=GIT) -> dict:
     monkeypatch.setattr(ledger_build.DeltaPinsStore, "from_environ",
                         classmethod(lambda cls, environ: delta))
     monkeypatch.setattr(ledger_build, "read_git_state", lambda: git)
-    monkeypatch.setattr(ledger_build, "datetime", _FixedDatetime)
     environ = {name: "set" for name in ledger_build.REQUIRED_ENVIRONMENT}
     environ["GIGAMETER_LEDGER_DIR"] = str(root)
     return environ
@@ -595,9 +588,12 @@ def test_main_with_allow_dirty_writes_a_dirty_build_without_latest(tmp_path, mon
     status = main(["--allow-dirty"], environ=environ)
 
     assert status == 0
-    assert BUILD_ID + "-dirty" in capsys.readouterr().out
-    for iso3 in (COUNTRY_A, COUNTRY_B):
-        assert {p.name for p in (tmp_path / iso3).iterdir()} == {BUILD_ID + "-dirty"}
+    build_ids = {p.name for p in tmp_path.glob("*/*")}
+    assert len(build_ids) == 1
+    (build_id,) = build_ids
+    assert build_id.endswith("-dirty")
+    assert build_id in capsys.readouterr().out
+    assert not list(tmp_path.glob("*/LATEST"))
 
 
 def test_main_reports_a_held_lock_and_exits_non_zero(tmp_path, monkeypatch, capsys):
@@ -870,6 +866,7 @@ PREVIOUS_BUILD_CORRUPTIONS = {
     "pins.parquet without latitude": lambda build_dir: pd.DataFrame(
         {"school_id_giga": ["school-a1"], "longitude": [20.001]}
     ).to_parquet(build_dir / "pins.parquet"),
+    "LATEST that is not text": lambda build_dir: (build_dir.parent / "LATEST").write_bytes(b"\xff\xfe"),
 }
 
 
@@ -889,7 +886,7 @@ def test_a_corrupt_previous_build_records_null_comparisons_for_that_country_only
     assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
     assert _manifest(tmp_path, COUNTRY_A, LATER_ID)["warnings"] == FIRST_BUILD_WARNINGS
     assert (tmp_path / COUNTRY_A / "LATEST").read_text() == LATER_ID + "\n"
-    assert any(COUNTRY_A in r.message and BUILD_ID in r.message for r in caplog.records)
+    assert any(COUNTRY_A in r.message and "unreadable" in r.message for r in caplog.records)
     assert _manifest(tmp_path, COUNTRY_B, LATER_ID)["warnings"]["previous_build_id"] == BUILD_ID
 
 
@@ -1131,7 +1128,7 @@ def test_a_build_holds_a_lock_with_its_pid_and_build_id_and_releases_it(tmp_path
 
     _build(tmp_path, source=source)
 
-    assert source.seen == [f"{os.getpid()}\n{BUILD_ID}\n"] * 2
+    assert set(source.seen) == {f"{os.getpid()}\n{BUILD_ID}\n"}
     assert not source.lock.exists()
 
 

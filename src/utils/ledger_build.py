@@ -259,8 +259,8 @@ def _count_row_warnings(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
 def _previous_build(ledger_root: Path, iso3: str) -> Optional[Build]:
     """
     The build the country's LATEST names before this run moves it, or None
-    when it has no LATEST, or its LATEST names a missing build or one whose
-    manifest is not JSON, which is warned.
+    when it has no LATEST, or its LATEST or manifest is unreadable or names a
+    missing build, which is warned.
     """
     latest = ledger_root / iso3 / LATEST_FILE
     try:
@@ -268,11 +268,11 @@ def _previous_build(ledger_root: Path, iso3: str) -> Optional[Build]:
     except LedgerNotFoundError as exc:
         if latest.is_file():
             logger.warning("%s: no previous build to compare against: %s", iso3, exc)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         logger.warning(
-            "%s: previous build %s has an unreadable manifest, so nothing is compared against it: %s",
+            "%s: the build %s names is unreadable, so nothing is compared against it: %s",
             iso3,
-            latest.read_text().strip(),
+            latest,
             exc,
         )
     return None
@@ -594,6 +594,8 @@ def build_ledgers(
     Every LATEST moves only after every country's build is in place, so any
     other error while writing leaves every LATEST where it was. The builds
     already renamed into place stay, and no half-written folder remains.
+    Each LATEST then moves by its own atomic rename, so a failure among those
+    renames leaves some countries on this build and the rest on their previous one.
     """
     if git.dirty and not allow_dirty:
         raise BuildRefusedError(
@@ -740,17 +742,17 @@ def read_git_state(repo_root: Path = REPO_ROOT) -> GitState:
     against it and the untracked, non-ignored files under `sql/` and `src/`.
     """
 
-    def git(*args: str) -> bytes:
+    def run_git(*args: str) -> bytes:
         return subprocess.run(
             ["git", *args], cwd=repo_root, check=True, capture_output=True
         ).stdout
 
-    commit = git("rev-parse", "HEAD").decode().strip()
-    short_sha = git("rev-parse", "--short", "HEAD").decode().strip()
-    diff = git("diff", "HEAD", "--binary", "--", *WATCHED_FOLDERS)
+    commit = run_git("rev-parse", "HEAD").decode().strip()
+    short_sha = run_git("rev-parse", "--short", "HEAD").decode().strip()
+    diff = run_git("diff", "HEAD", "--binary", "--", *WATCHED_FOLDERS)
     untracked = sorted(
         path
-        for path in git(
+        for path in run_git(
             "ls-files", "--others", "--exclude-standard", "-z", "--", *WATCHED_FOLDERS
         ).split(b"\0")
         if path
