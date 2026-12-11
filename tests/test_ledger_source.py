@@ -75,6 +75,25 @@ def test_trino_source_tags_the_query_and_returns_rows_with_stats():
     assert result.stats.download_s >= 0
 
 
+@pytest.mark.parametrize(
+    ("wall_s", "download_s"), [(4.0, 1.5), (1.0, 0.0)], ids=["transfer overhead", "no overhead"]
+)
+def test_download_time_is_wall_time_beyond_trino_elapsed_time(wall_s, download_s):
+    readings = iter([100.0, 100.0 + wall_s])
+    source = TrinoSource(
+        host="localhost",
+        port=8080,
+        user="researcher",
+        connect=FakeConnect(),
+        monotonic=lambda: next(readings),
+    )
+
+    stats = source.fetch("SELECT 1", [], build_id="20261210T171500Z-abc1234").stats
+
+    assert stats.trino_elapsed_s == 2.5
+    assert stats.download_s == download_s
+
+
 def test_trino_source_does_not_retry_a_failed_query():
     connect = FakeConnect(fail=True)
     source = TrinoSource.from_environ(ENVIRON, connect=connect)

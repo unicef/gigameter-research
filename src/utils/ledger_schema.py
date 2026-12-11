@@ -7,6 +7,8 @@ Usage:
     table = cast_to_ledger_schema(rows)
 """
 
+import hashlib
+import json
 from datetime import datetime
 from decimal import Decimal
 
@@ -47,6 +49,12 @@ DERIVED_PREFIX = "local_"
 
 class LedgerContractError(ValueError):
     """A country's rows break the ledger contract; the message is the reason."""
+
+
+def schema_sha256(schema: pa.Schema = LEDGER_SCHEMA) -> str:
+    """A sha256 over each field's name, type, and nullability, in order. Schema metadata is ignored."""
+    fields = [[field.name, str(field.type), field.nullable] for field in schema]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 def _has_naive_timestamps(column: pd.Series) -> bool:

@@ -15,7 +15,10 @@ TRINO_SOURCE_NAME = "gigameter-build-ledger"
 
 @dataclass(frozen=True)
 class QueryStats:
-    """Statistics for one executed query."""
+    """
+    Statistics for one executed query. `download_s` is the query's wall time
+    beyond `trino_elapsed_s`, never negative.
+    """
 
     query_id: str
     trino_elapsed_s: float
@@ -31,7 +34,12 @@ class SourceResult:
 
 
 class LedgerSource(Protocol):
-    """Runs one SQL statement with positional `?` parameters for a build."""
+    """
+    Runs one SQL statement with positional `?` parameters for a build.
+    `kind` names the source in the manifest.
+    """
+
+    kind: str
 
     def fetch(self, sql: str, params: Sequence[Any], *, build_id: str) -> SourceResult:
         ...
@@ -58,6 +66,8 @@ class TrinoSource:
     retried: a failed query fails the run.
     """
 
+    kind = "trino"
+
     def __init__(
         self,
         *,
@@ -65,6 +75,7 @@ class TrinoSource:
         port: int,
         user: str,
         connect: Optional[Callable[..., Any]] = None,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         """
         Args:
@@ -72,11 +83,13 @@ class TrinoSource:
             port: Trino port.
             user: Trino user.
             connect: DB-API `connect`. Defaults to `trino.dbapi.connect`.
+            monotonic: Clock for the query's wall time, in seconds.
         """
         self.host = host
         self.port = port
         self.user = user
         self._connect = connect
+        self._monotonic = monotonic
 
     @classmethod
     def from_environ(
@@ -94,7 +107,12 @@ class TrinoSource:
         )
 
     def fetch(self, sql: str, params: Sequence[Any], *, build_id: str) -> SourceResult:
-        """Run `sql` with positional parameters, tagged with `build_id`, and download every row."""
+        """
+        Run `sql` with positional parameters, tagged with `build_id`, and download every row.
+
+        Trino elapsed time comes from the query statistics. Download time is
+        the wall time from submitting the query to the last row, less that.
+        """
         connect = self._connect or _trino_connect()
         connection = connect(
             host=self.host,
@@ -107,15 +125,16 @@ class TrinoSource:
         )
         try:
             cursor = connection.cursor()
+            started = self._monotonic()
             cursor.execute(sql, list(params))
-            download_started = time.monotonic()
             rows = cursor.fetchall()
-            download_s = time.monotonic() - download_started
+            wall_s = self._monotonic() - started
             columns = [column[0] for column in cursor.description]
+            trino_elapsed_s = cursor.stats["elapsedTimeMillis"] / 1000
             stats = QueryStats(
                 query_id=cursor.query_id,
-                trino_elapsed_s=cursor.stats["elapsedTimeMillis"] / 1000,
-                download_s=download_s,
+                trino_elapsed_s=trino_elapsed_s,
+                download_s=max(0.0, wall_s - trino_elapsed_s),
             )
         finally:
             connection.close()

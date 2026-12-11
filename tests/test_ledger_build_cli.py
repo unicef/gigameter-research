@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -52,12 +53,16 @@ def test_python_m_runs_the_build_command(tmp_path):
     assert "--allow-dirty" in completed.stdout
 
 
-def test_console_script_points_at_main_and_trino_is_an_optional_extra():
+def test_console_script_points_at_main_and_the_build_extra_declares_its_clients():
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]
 
     module_name, function_name = project["scripts"]["gigameter-build-ledger"].split(":")
     assert getattr(importlib.import_module(module_name), function_name) is main
-    assert any(dep.startswith("trino") for dep in project["optional-dependencies"]["build"])
+    build_extra = {
+        re.match(r"[A-Za-z0-9_.-]+", dep).group(0)
+        for dep in project["optional-dependencies"]["build"]
+    }
+    assert {"trino", "delta-sharing", "requests"} <= build_extra
     assert not any(dep.startswith("trino") for dep in project["dependencies"])
 
 

@@ -100,6 +100,8 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
     )
 
     class Source:
+        kind = "fake"
+
         def fetch(self, sql, params, *, build_id):
             frame = coverage if sql == COVERAGE_SQL.read_text() else rows
             return SourceResult(frame=frame.copy(), stats=QueryStats("query-1", 1.0, 0.5))

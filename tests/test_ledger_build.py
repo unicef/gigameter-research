@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -16,10 +17,13 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from jsonschema import Draft202012Validator
 from ledger_fixtures import coverage_row, ledger_row
 
 from src.utils.ledger_build import BuildRefusedError, GitState, build_ledgers, main
+from src.utils.ledger_manifest import MANIFEST_SCHEMA
 from src.utils.ledger_pins import DeltaUnavailableError, PinsTableMissingError
+from src.utils.ledger_schema import LEDGER_SCHEMA, schema_sha256
 from src.utils.ledger_source import QueryStats, SourceResult
 from src.utils.ledger_store import list_countries, resolve_ledger
 
@@ -47,7 +51,22 @@ FIRST_BUILD_WARNINGS = {
     "pins_added": None,
     "pins_removed": None,
     "previous_build_id": None,
+    "pins_version_unavailable": False,
 }
+MANIFEST_VALIDATOR = Draft202012Validator(MANIFEST_SCHEMA)
+
+
+def _schema_errors(manifest: dict) -> list:
+    return [
+        f"{'/'.join(map(str, error.absolute_path)) or '(root)'}: {error.message}"
+        for error in MANIFEST_VALIDATOR.iter_errors(manifest)
+    ]
+
+
+def _assert_valid_manifests(build_dirs) -> None:
+    for build_dir in build_dirs:
+        manifest = json.loads((build_dir / "manifest.json").read_text())
+        assert _schema_errors(manifest) == [], build_dir
 
 
 def _ledger_rows(**first_row) -> pd.DataFrame:
@@ -87,6 +106,8 @@ def _agreeing_coverage() -> pd.DataFrame:
 
 class FakeSource:
     """Serves `frame` for the ledger query and `coverage` for the coverage query."""
+
+    kind = "fake"
 
     def __init__(self, frame: pd.DataFrame, coverage: Optional[pd.DataFrame] = None) -> None:
         self.frame = frame
@@ -152,7 +173,8 @@ def _build(
     git=GIT,
     allow_dirty=False,
 ):
-    return build_ledgers(
+    """Run a build with the fakes and validate every manifest it writes against the schema."""
+    summary = build_ledgers(
         source=source or FakeSource(_ledger_rows()),
         delta_store=delta or _delta(),
         ledger_root=root,
@@ -161,6 +183,8 @@ def _build(
         country=country,
         allow_dirty=allow_dirty,
     )
+    _assert_valid_manifests(summary.built.values())
+    return summary
 
 
 def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_path):
@@ -184,10 +208,10 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
     assert pins.columns.tolist() == ["school_id_giga", "latitude", "longitude"]
     assert pins["school_id_giga"].tolist() == ["school-a1", "school-a2", "school-a3"]
 
-    manifest = json.loads((tmp_path / COUNTRY_B / BUILD_ID / "manifest.json").read_text())
-    pins_sha256 = hashlib.sha256(
-        (tmp_path / COUNTRY_B / BUILD_ID / "pins.parquet").read_bytes()
-    ).hexdigest()
+    build_dir = tmp_path / COUNTRY_B / BUILD_ID
+    manifest = json.loads((build_dir / "manifest.json").read_text())
+    versions = manifest.pop("versions")
+    notes = manifest.pop("notes")
     assert manifest == {
         "manifest_version": 1,
         "build_id": BUILD_ID,
@@ -195,9 +219,15 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
         "data_as_of": "2026-12-10T17:15:00Z",
         "min_app_version": "2.0.2",
         "git": {"commit": GIT.commit, "dirty": False},
+        "sql": {
+            "file": "sql/fetch_spatial_confidence_ledger_all.sql",
+            "sha256": _sha256(LEDGER_SQL),
+            "params": {"min_app_version": "2.0.2", "data_as_of": "2026-12-10 17:15:00 UTC"},
+        },
+        "source": {"kind": "fake", "query_id": "query-1", "trino_elapsed_s": 1.0, "download_s": 0.5},
         "coverage_query": {
             "file": "sql/fetch_spatial_confidence_ledger_coverage.sql",
-            "sha256": hashlib.sha256(COVERAGE_SQL.read_bytes()).hexdigest(),
+            "sha256": _sha256(COVERAGE_SQL),
             "query_id": "coverage-1",
             "trino_elapsed_s": 2.0,
         },
@@ -205,16 +235,124 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
             "delta_table_version": 7,
             "pulled_at": "2026-12-10T17:15:00Z",
             "rows": 1,
-            "sha256": pins_sha256,
+            "sha256": _sha256(build_dir / "pins.parquet"),
             "warnings": {"out_of_range": 0, "zero_zero": 0},
         },
-        "ledger": {"rows": 2},
+        "ledger": {
+            "rows": 2,
+            "sha256": _sha256(build_dir / "ledger.parquet"),
+            "schema_sha256": schema_sha256(pq.read_schema(build_dir / "ledger.parquet")),
+            "sorted_by": "created_timestamp",
+        },
         "coverage_by_month": [
             {"month_utc": "2026-10", "rows_total": 2, "rows_with_coords": 2,
              "schools_any": 1, "schools_with_coords": 1},
         ],
         "warnings": FIRST_BUILD_WARNINGS,
     }
+    assert set(versions) == {
+        "python", "pandas", "pyarrow", "timezonefinder", "pytz", "delta_sharing", "trino",
+    }
+    assert set(notes) == {"month_utc"}
+    assert "UTC" in notes["month_utc"] and "never an analysis window" in notes["month_utc"]
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_manifest_records_the_python_and_library_versions_of_the_build(tmp_path):
+    _build(tmp_path)
+
+    versions = _manifest(tmp_path, COUNTRY_A)["versions"]
+    assert versions["python"] == platform.python_version()
+    assert versions["pandas"] == pd.__version__
+    assert versions["pyarrow"] == pa.__version__
+    assert all(isinstance(version, str) and version for version in versions.values())
+
+
+def test_the_schema_hash_follows_column_names_types_and_order_only():
+    declared = schema_sha256(LEDGER_SCHEMA)
+    retyped = LEDGER_SCHEMA.set(0, pa.field("measurement_id", pa.string()))
+    renamed = LEDGER_SCHEMA.set(0, pa.field("id", pa.int64()))
+    reordered = pa.schema(list(LEDGER_SCHEMA)[::-1])
+
+    assert re.fullmatch(r"[0-9a-f]{64}", declared)
+    assert schema_sha256(LEDGER_SCHEMA.with_metadata({b"note": b"x"})) == declared
+    assert len({declared, *map(schema_sha256, (retyped, renamed, reordered))}) == 4
+
+
+def test_the_manifest_schema_is_valid_json_schema():
+    Draft202012Validator.check_schema(MANIFEST_SCHEMA)
+
+
+def _parent(manifest: dict, path: str):
+    """The container holding the field at the slash-separated `path`, and the field's key."""
+    *parents, leaf = path.split("/")
+    container = manifest
+    for key in parents:
+        container = container[int(key)] if isinstance(container, list) else container[key]
+    return container, leaf
+
+
+def _set(path: str, value):
+    def change(manifest: dict) -> None:
+        container, leaf = _parent(manifest, path)
+        container[leaf] = value
+
+    return change
+
+
+def _drop(path: str):
+    def change(manifest: dict) -> None:
+        container, leaf = _parent(manifest, path)
+        del container[leaf]
+
+    return change
+
+
+MANIFEST_BREAKS = {
+    "null ledger row count": [_set("ledger/rows", None)],
+    "null ledger sha256": [_set("ledger/sha256", None)],
+    "missing schema hash": [_drop("ledger/schema_sha256")],
+    "missing sort key": [_drop("ledger/sorted_by")],
+    "extra field": [_set("ledger/extra", 1)],
+    "null git commit": [_set("git/commit", None)],
+    "missing sql params": [_drop("sql/params")],
+    "null data_as_of param": [_set("sql/params/data_as_of", None)],
+    "null source kind": [_set("source/kind", None)],
+    "null Trino query ID": [_set("source/query_id", None)],
+    "negative download time": [_set("source/download_s", -0.1)],
+    "null coverage query ID": [_set("coverage_query/query_id", None)],
+    "null pins sha256": [_set("pins/sha256", None)],
+    "null month_utc": [_set("coverage_by_month/0/month_utc", None)],
+    "missing month_utc note": [_drop("notes/month_utc")],
+    "null row warning": [_set("warnings/null_device_id_rows", None)],
+    "missing library version": [_drop("versions/trino")],
+    "null library version": [_set("versions/pytz", None)],
+    "diff hash on a clean build": [_set("git/diff_sha256", "d" * 64)],
+    "dirty build without a diff hash": [
+        _set("git/dirty", True), _set("build_id", BUILD_ID + "-dirty"),
+    ],
+    "dirty build without a -dirty build_id": [
+        _set("git/dirty", True), _set("git/diff_sha256", "d" * 64),
+    ],
+    "-dirty build_id on a clean build": [_set("build_id", BUILD_ID + "-dirty")],
+    "previous build_id without comparisons": [_set("warnings/previous_build_id", BUILD_ID)],
+    "a comparison without a previous build_id": [_set("warnings/rows_vs_previous", 0)],
+    "null version without its warning": [_set("pins/delta_table_version", None)],
+    "version warning with a version": [_set("warnings/pins_version_unavailable", True)],
+}
+
+
+@pytest.mark.parametrize("changes", MANIFEST_BREAKS.values(), ids=MANIFEST_BREAKS.keys())
+def test_the_manifest_schema_allows_only_the_documented_nulls_and_absences(tmp_path, changes):
+    _build(tmp_path)
+    manifest = _manifest(tmp_path, COUNTRY_A)
+    for change in changes:
+        change(manifest)
+
+    assert _schema_errors(manifest)
 
 
 def test_build_runs_the_ledger_and_coverage_queries_at_one_cutoff_tagged_with_its_build_id(
@@ -528,7 +666,9 @@ def test_a_server_without_versions_records_null_and_warns(tmp_path, caplog):
         (tmp_path / COUNTRY_A / BUILD_ID / "pins.parquet").read_bytes()
     ).hexdigest()
     assert any(COUNTRY_A in r.message and "version" in r.message for r in caplog.records)
+    assert _manifest(tmp_path, COUNTRY_A)["warnings"]["pins_version_unavailable"] is True
     assert _manifest(tmp_path, COUNTRY_B)["pins"]["delta_table_version"] == 7
+    assert _manifest(tmp_path, COUNTRY_B)["warnings"]["pins_version_unavailable"] is False
 
 
 def test_unreachable_delta_fails_the_run_before_anything_is_written(tmp_path):
@@ -594,6 +734,7 @@ def test_main_with_allow_dirty_writes_a_dirty_build_without_latest(tmp_path, mon
     assert build_id.endswith("-dirty")
     assert build_id in capsys.readouterr().out
     assert not list(tmp_path.glob("*/LATEST"))
+    _assert_valid_manifests(tmp_path.glob("*/*"))
 
 
 def test_main_reports_a_held_lock_and_exits_non_zero(tmp_path, monkeypatch, capsys):

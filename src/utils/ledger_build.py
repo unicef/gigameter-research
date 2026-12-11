@@ -11,9 +11,11 @@ Usage:
 
 import argparse
 import hashlib
+import importlib.metadata
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -37,8 +39,9 @@ from src.utils.ledger_pins import (
     PinsStore,
     PinsTableMissingError,
 )
-from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
-from src.utils.ledger_source import LedgerSource, TrinoSource
+from src.utils.ledger_manifest import COMPARISON_FIELDS, MANIFEST_VERSION, MONTH_UTC_NOTE
+from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema, schema_sha256
+from src.utils.ledger_source import LedgerSource, SourceResult, TrinoSource
 from src.utils.ledger_store import (
     LATEST_FILE,
     LEDGER_DIR_ENV,
@@ -59,10 +62,18 @@ COVERAGE_COUNTS = ("rows_total", "rows_with_coords", "schools_any", "schools_wit
 WATCHED_FOLDERS = ("sql", "src")
 MIN_APP_VERSION = "2.0.2"
 VERSION_PREFIX = re.compile(r"^[0-9]+(\.[0-9]+)*")
-MANIFEST_VERSION = 1
 LOCK_FILE = ".build.lock"
 SORT_KEY = "created_timestamp"
 PIN_COLUMNS = ("latitude", "longitude")
+VERSIONED_DISTRIBUTIONS = {
+    "pandas": "pandas",
+    "pyarrow": "pyarrow",
+    "timezonefinder": "timezonefinder",
+    "pytz": "pytz",
+    "delta_sharing": "delta-sharing",
+    "trino": "trino",
+}
+NOT_INSTALLED = "not installed"
 REQUIRED_ENVIRONMENT = (
     "TRINO_HOST",
     "TRINO_PORT",
@@ -146,6 +157,39 @@ def _git_manifest(git: GitState) -> Dict[str, Any]:
 def _utc_text(moment: datetime) -> str:
     """A UTC datetime as the manifest writes it, to the second with a `Z`."""
     return f"{moment:%Y-%m-%dT%H:%M:%SZ}"
+
+
+def _library_versions() -> Dict[str, str]:
+    """
+    The manifest's `versions`: Python and each library a build's data or
+    local time depends on. A library missing from the environment, such as
+    the Trino client when a build runs on another source, is recorded as
+    not installed.
+    """
+    versions = {"python": platform.python_version()}
+    for key, distribution in VERSIONED_DISTRIBUTIONS.items():
+        try:
+            versions[key] = importlib.metadata.version(distribution)
+        except importlib.metadata.PackageNotFoundError:
+            versions[key] = NOT_INSTALLED
+    return versions
+
+
+def _query_provenance(path: Path, sql: bytes, result: SourceResult) -> Dict[str, Any]:
+    """The SQL file a query ran, its sha256, and the query's Trino ID and elapsed time."""
+    return {
+        "file": path.relative_to(REPO_ROOT).as_posix(),
+        "sha256": hashlib.sha256(sql).hexdigest(),
+        "query_id": result.stats.query_id,
+        "trino_elapsed_s": result.stats.trino_elapsed_s,
+    }
+
+
+def _parquet_bytes(table: pa.Table) -> bytes:
+    """`table` as the bytes of a Parquet file."""
+    sink = pa.BufferOutputStream()
+    pq.write_table(table, sink)
+    return sink.getvalue().to_pybytes()
 
 
 def _snapshot_id_column(raw_pins: pd.DataFrame) -> str:
@@ -328,9 +372,7 @@ def _compare_with_previous(
             )
             previous = None
     if previous is None:
-        return dict.fromkeys(
-            ("rows_vs_previous", "pins_moved", "pins_added", "pins_removed", "previous_build_id")
-        )
+        return dict.fromkeys(COMPARISON_FIELDS)
     rows_vs_previous = row_count - previous_rows
     if rows_vs_previous < 0:
         logger.warning(
@@ -471,7 +513,7 @@ def _check_coverage(
 def _write_build(
     country_dir: Path,
     build_id: str,
-    ledger: pa.Table,
+    ledger_parquet: bytes,
     pins_parquet: bytes,
     manifest: Dict[str, Any],
 ) -> Path:
@@ -483,7 +525,7 @@ def _write_build(
     staging = country_dir / f".{build_id}.tmp"
     staging.mkdir()
     try:
-        pq.write_table(ledger, staging / LEDGER_FILE)
+        (staging / LEDGER_FILE).write_bytes(ledger_parquet)
         (staging / PINS_FILE).write_bytes(pins_parquet)
         (staging / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2) + "\n")
         final = country_dir / build_id
@@ -630,16 +672,27 @@ def _build_countries(
 ) -> RunSummary:
     """The body of `build_ledgers`, run while holding the build lock."""
     data_as_of = _utc_text(started)
-    params = [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"]
-    result = source.fetch(LEDGER_SQL.read_text(), params, build_id=build_id)
+    sql_params = {
+        "min_app_version": MIN_APP_VERSION,
+        "data_as_of": f"{started:%Y-%m-%d %H:%M:%S} UTC",
+    }
+    params = [sql_params["min_app_version"], sql_params["data_as_of"]]
+    ledger_sql = LEDGER_SQL.read_bytes()
+    result = source.fetch(ledger_sql.decode(), params, build_id=build_id)
     coverage_sql = COVERAGE_SQL.read_bytes()
     coverage = source.fetch(coverage_sql.decode(), params, build_id=build_id)
-    coverage_query = {
-        "file": COVERAGE_SQL.relative_to(REPO_ROOT).as_posix(),
-        "sha256": hashlib.sha256(coverage_sql).hexdigest(),
-        "query_id": coverage.stats.query_id,
-        "trino_elapsed_s": coverage.stats.trino_elapsed_s,
+    ledger_query = _query_provenance(LEDGER_SQL, ledger_sql, result)
+    run_provenance = {
+        "sql": {"file": ledger_query["file"], "sha256": ledger_query["sha256"], "params": sql_params},
+        "source": {
+            "kind": source.kind,
+            "query_id": ledger_query["query_id"],
+            "trino_elapsed_s": ledger_query["trino_elapsed_s"],
+            "download_s": result.stats.download_s,
+        },
+        "coverage_query": _query_provenance(COVERAGE_SQL, coverage_sql, coverage),
     }
+    versions = _library_versions()
     coverage_by_country = _coverage_by_country(coverage.frame)
     frame = result.frame
     rows_null_iso3 = int(_country_codes(frame).isna().sum())
@@ -686,6 +739,7 @@ def _build_countries(
             continue
         pin_gaps = _count_pin_gaps(ledger_frame, iso3)
         ledger = ledger.sort_by(SORT_KEY)
+        ledger_parquet = _parquet_bytes(ledger)
         pins_parquet = country_pins.snapshot.to_parquet(index=False)
         manifest = {
             "manifest_version": MANIFEST_VERSION,
@@ -694,7 +748,7 @@ def _build_countries(
             "data_as_of": data_as_of,
             "min_app_version": MIN_APP_VERSION,
             "git": _git_manifest(git),
-            "coverage_query": coverage_query,
+            **run_provenance,
             "pins": {
                 "delta_table_version": country_pins.delta_table_version,
                 "pulled_at": country_pins.pulled_at,
@@ -702,8 +756,14 @@ def _build_countries(
                 "sha256": hashlib.sha256(pins_parquet).hexdigest(),
                 "warnings": _pin_warnings(country_pins.snapshot),
             },
-            "ledger": {"rows": ledger.num_rows},
+            "ledger": {
+                "rows": ledger.num_rows,
+                "sha256": hashlib.sha256(ledger_parquet).hexdigest(),
+                "schema_sha256": schema_sha256(),
+                "sorted_by": SORT_KEY,
+            },
             "coverage_by_month": coverage_by_month,
+            "notes": {"month_utc": MONTH_UTC_NOTE},
             "warnings": {
                 **pin_gaps,
                 **_count_row_warnings(ledger_frame, iso3),
@@ -713,9 +773,13 @@ def _build_countries(
                     country_pins.snapshot,
                     iso3,
                 ),
+                "pins_version_unavailable": country_pins.delta_table_version is None,
             },
+            "versions": versions,
         }
-        built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_parquet, manifest)
+        built[iso3] = _write_build(
+            ledger_root / iso3, build_id, ledger_parquet, pins_parquet, manifest
+        )
 
     if not git.dirty:
         for iso3 in built:
