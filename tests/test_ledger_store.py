@@ -14,11 +14,12 @@ from src.utils.ledger_store import LedgerNotFoundError, ledger_root, list_countr
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COUNTRY_A = "QQA"
+COUNTRY_B = "QQB"
 OLD_BUILD = "20261201T090000Z-abc1234"
 NEW_BUILD = "20261210T171500Z-def5678"
 
 
-def _write_build(root: Path, iso3: str, build_id: str) -> Path:
+def _fake_build(root: Path, iso3: str, build_id: str) -> Path:
     build_dir = root / iso3 / build_id
     build_dir.mkdir(parents=True)
     pd.DataFrame({"measurement_id": [1]}).to_parquet(build_dir / "ledger.parquet")
@@ -30,7 +31,7 @@ def _write_build(root: Path, iso3: str, build_id: str) -> Path:
     return build_dir
 
 
-def _point_latest(root: Path, iso3: str, build_id: str) -> None:
+def _fake_latest(root: Path, iso3: str, build_id: str) -> None:
     (root / iso3 / "LATEST").write_text(build_id + "\n")
 
 
@@ -39,9 +40,9 @@ def _environ(root: Path) -> dict:
 
 
 def test_resolve_without_build_id_follows_latest(tmp_path):
-    _write_build(tmp_path, COUNTRY_A, OLD_BUILD)
-    build_dir = _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
-    _point_latest(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
+    build_dir = _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, NEW_BUILD)
 
     build = resolve_ledger(COUNTRY_A, environ=_environ(tmp_path))
 
@@ -54,9 +55,9 @@ def test_resolve_without_build_id_follows_latest(tmp_path):
 
 
 def test_resolve_with_build_id_returns_that_exact_build(tmp_path):
-    old_dir = _write_build(tmp_path, COUNTRY_A, OLD_BUILD)
-    _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
-    _point_latest(tmp_path, COUNTRY_A, NEW_BUILD)
+    old_dir = _fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, NEW_BUILD)
 
     build = resolve_ledger(COUNTRY_A, OLD_BUILD, environ=_environ(tmp_path))
 
@@ -66,10 +67,10 @@ def test_resolve_with_build_id_returns_that_exact_build(tmp_path):
 
 
 def test_a_newer_modification_time_never_overrides_latest(tmp_path):
-    old_dir = _write_build(tmp_path, COUNTRY_A, OLD_BUILD)
-    new_dir = _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    old_dir = _fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
+    new_dir = _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
     (tmp_path / COUNTRY_A / "stray_ledger.parquet").write_bytes(b"")
-    _point_latest(tmp_path, COUNTRY_A, OLD_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, OLD_BUILD)
     os.utime(old_dir / "ledger.parquet", (1_000_000_000, 1_000_000_000))
     os.utime(old_dir, (1_000_000_000, 1_000_000_000))
     os.utime(new_dir / "ledger.parquet", (2_000_000_000, 2_000_000_000))
@@ -84,14 +85,14 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
     rows = pd.DataFrame(
         {
             "measurement_id": [1, 2],
-            "iso3_code": [COUNTRY_A, "QQB"],
+            "iso3_code": [COUNTRY_A, COUNTRY_B],
             "school_id_giga": ["school-a1", "school-b1"],
             "created_timestamp": pd.to_datetime(["2026-11-01T08:00", "2026-11-02T08:00"], utc=True),
         }
     )
     pins = {
         COUNTRY_A: pd.DataFrame({"school_id_giga": ["school-a1"], "latitude": [10.0], "longitude": [20.0]}),
-        "QQB": pd.DataFrame({"school_id_giga": ["school-b1"], "latitude": [11.0], "longitude": [21.0]}),
+        COUNTRY_B: pd.DataFrame({"school_id_giga": ["school-b1"], "latitude": [11.0], "longitude": [21.0]}),
     }
 
     class Source:
@@ -110,7 +111,7 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
         git=GitState(commit="def5678" + "0" * 33, short_sha="def5678"),
     )
 
-    assert list_countries(environ=_environ(tmp_path)) == [COUNTRY_A, "QQB"]
+    assert list_countries(environ=_environ(tmp_path)) == [COUNTRY_A, COUNTRY_B]
     build = resolve_ledger(COUNTRY_A, environ=_environ(tmp_path))
     assert build.build_id == summary.build_id == NEW_BUILD
     assert build.ledger_path == summary.built[COUNTRY_A] / "ledger.parquet"
@@ -119,17 +120,17 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
 
 
 def test_list_countries_returns_only_folders_with_a_valid_latest(tmp_path):
-    for iso3 in ("QQB", COUNTRY_A):
-        _write_build(tmp_path, iso3, NEW_BUILD)
-        _point_latest(tmp_path, iso3, NEW_BUILD)
-    _write_build(tmp_path, "QQC", NEW_BUILD)
-    _write_build(tmp_path, "QQD", OLD_BUILD)
-    _point_latest(tmp_path, "QQD", NEW_BUILD)
+    for iso3 in (COUNTRY_B, COUNTRY_A):
+        _fake_build(tmp_path, iso3, NEW_BUILD)
+        _fake_latest(tmp_path, iso3, NEW_BUILD)
+    _fake_build(tmp_path, "QQC", NEW_BUILD)
+    _fake_build(tmp_path, "QQD", OLD_BUILD)
+    _fake_latest(tmp_path, "QQD", NEW_BUILD)
     (tmp_path / "QQE").mkdir()
     (tmp_path / "QQE" / "QQE_spatial_confidence_ledger.csv").write_text("measurement_id\n1\n")
     (tmp_path / ".build.lock").write_text("123 " + NEW_BUILD + "\n")
 
-    assert list_countries(environ=_environ(tmp_path)) == [COUNTRY_A, "QQB"]
+    assert list_countries(environ=_environ(tmp_path)) == [COUNTRY_A, COUNTRY_B]
 
 
 def _assert_names_variable_and_root(error: pytest.ExceptionInfo, root: Path) -> None:
@@ -139,7 +140,7 @@ def _assert_names_variable_and_root(error: pytest.ExceptionInfo, root: Path) -> 
 
 
 def test_resolve_without_latest_raises_a_clear_error(tmp_path):
-    _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
 
     with pytest.raises(LedgerNotFoundError, match="LATEST") as error:
         resolve_ledger(COUNTRY_A, environ=_environ(tmp_path))
@@ -148,8 +149,8 @@ def test_resolve_without_latest_raises_a_clear_error(tmp_path):
 
 
 def test_resolve_with_latest_pointing_at_a_missing_build_raises_a_clear_error(tmp_path):
-    _write_build(tmp_path, COUNTRY_A, OLD_BUILD)
-    _point_latest(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, NEW_BUILD)
 
     with pytest.raises(LedgerNotFoundError, match=NEW_BUILD) as error:
         resolve_ledger(COUNTRY_A, environ=_environ(tmp_path))
@@ -158,8 +159,8 @@ def test_resolve_with_latest_pointing_at_a_missing_build_raises_a_clear_error(tm
 
 
 def test_resolve_with_an_unknown_build_id_raises_a_clear_error(tmp_path):
-    _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
-    _point_latest(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, NEW_BUILD)
 
     with pytest.raises(LedgerNotFoundError, match=OLD_BUILD) as error:
         resolve_ledger(COUNTRY_A, OLD_BUILD, environ=_environ(tmp_path))
@@ -168,19 +169,22 @@ def test_resolve_with_an_unknown_build_id_raises_a_clear_error(tmp_path):
 
 
 def test_resolve_an_unknown_country_raises_a_clear_error(tmp_path):
-    _write_build(tmp_path, COUNTRY_A, NEW_BUILD)
-    _point_latest(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    _fake_latest(tmp_path, COUNTRY_A, NEW_BUILD)
 
-    with pytest.raises(LedgerNotFoundError, match="QQB") as error:
-        resolve_ledger("QQB", environ=_environ(tmp_path))
+    with pytest.raises(LedgerNotFoundError, match=COUNTRY_B) as error:
+        resolve_ledger(COUNTRY_B, environ=_environ(tmp_path))
 
     _assert_names_variable_and_root(error, tmp_path)
 
 
-def test_list_countries_on_an_empty_root_raises_no_ledgers(tmp_path):
+def test_an_empty_root_raises_a_clear_error(tmp_path):
     with pytest.raises(LedgerNotFoundError, match="No ledgers") as error:
         list_countries(environ=_environ(tmp_path))
+    _assert_names_variable_and_root(error, tmp_path)
 
+    with pytest.raises(LedgerNotFoundError, match=COUNTRY_A) as error:
+        resolve_ledger(COUNTRY_A, environ=_environ(tmp_path))
     _assert_names_variable_and_root(error, tmp_path)
 
 
@@ -203,6 +207,6 @@ def test_unset_variable_falls_back_to_the_repository_data_folder_from_any_direct
     roots = []
     for cwd in (tmp_path, REPO_ROOT / "tests"):
         monkeypatch.chdir(cwd)
-        roots.append(ledger_root(environ))
+        roots.append(ledger_root(environ=environ))
 
     assert roots == [REPO_ROOT / "data" / "spatial_confidence_ledger"] * 2

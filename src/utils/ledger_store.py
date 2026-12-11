@@ -39,13 +39,14 @@ class Build:
 
 
 def _configured_dir(environ: Optional[Mapping[str, str]]) -> Optional[str]:
+    """`GIGAMETER_LEDGER_DIR` from `environ`, or the process environment then `.env`."""
     if environ is not None:
         return environ.get(LEDGER_DIR_ENV) or None
     return os.environ.get(LEDGER_DIR_ENV) or dotenv_values(REPO_ROOT / ".env").get(LEDGER_DIR_ENV) or None
 
 
 def _locate(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
-    """The ledger root and a description of it for error messages."""
+    """The ledger root and a label naming where it came from, for error messages."""
     configured = _configured_dir(environ)
     if configured:
         root = Path(configured).expanduser()
@@ -53,23 +54,26 @@ def _locate(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
     return DEFAULT_LEDGER_ROOT, f"{DEFAULT_LEDGER_ROOT} ({LEDGER_DIR_ENV} is unset; using the repository default)"
 
 
-def _located_root(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
-    root, where = _locate(environ)
+def _require_root(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
+    """`_locate`, raising the "no ledgers" error when the root is not a folder."""
+    root, root_label = _locate(environ)
     if not root.is_dir():
-        raise LedgerNotFoundError(f"No ledgers: {where} is not a folder.")
-    return root, where
+        raise LedgerNotFoundError(f"No ledgers: {root_label} is not a folder.")
+    return root, root_label
 
 
 def _is_build(build_dir: Path) -> bool:
+    """Whether `build_dir` holds a ledger, pins snapshot, and manifest."""
     return all((build_dir / name).is_file() for name in BUILD_FILES)
 
 
 def _read_latest(country_dir: Path) -> Optional[str]:
+    """The build_id in the country's LATEST, or None when there is no LATEST."""
     latest = country_dir / "LATEST"
     return latest.read_text().strip() if latest.is_file() else None
 
 
-def ledger_root(environ: Optional[Mapping[str, str]] = None) -> Path:
+def ledger_root(*, environ: Optional[Mapping[str, str]] = None) -> Path:
     """
     The folder holding one `{ISO3}/` folder per country.
 
@@ -99,14 +103,14 @@ def list_countries(*, environ: Optional[Mapping[str, str]] = None) -> List[str]:
         LedgerNotFoundError: The root is missing or no country has a valid
             LATEST.
     """
-    root, where = _located_root(environ)
+    root, root_label = _require_root(environ)
     countries = []
     for country_dir in sorted(root.iterdir()):
         build_id = _read_latest(country_dir) if country_dir.is_dir() else None
         if build_id and _is_build(country_dir / build_id):
             countries.append(country_dir.name)
     if not countries:
-        raise LedgerNotFoundError(f"No ledgers: no country under {where} has a valid LATEST.")
+        raise LedgerNotFoundError(f"No ledgers: no country under {root_label} has a valid LATEST.")
     return countries
 
 
@@ -131,20 +135,20 @@ def resolve_ledger(
         LedgerNotFoundError: The root, the country, its LATEST, or the build
             is missing.
     """
-    root, where = _located_root(environ)
+    root, root_label = _require_root(environ)
     country_dir = root / iso3
     if not country_dir.is_dir():
-        raise LedgerNotFoundError(f"No ledger folder for {iso3} under {where}.")
+        raise LedgerNotFoundError(f"No ledger folder for {iso3} under {root_label}.")
     if build_id is None:
         build_id = _read_latest(country_dir)
         if build_id is None:
-            raise LedgerNotFoundError(f"{iso3} has no LATEST under {where}.")
+            raise LedgerNotFoundError(f"{iso3} has no LATEST under {root_label}.")
         if not build_id or not _is_build(country_dir / build_id):
             raise LedgerNotFoundError(
-                f"{iso3} LATEST points at build {build_id!r}, which is missing or incomplete under {where}."
+                f"{iso3} LATEST points at build {build_id!r}, which is missing or incomplete under {root_label}."
             )
     elif not _is_build(country_dir / build_id):
-        raise LedgerNotFoundError(f"{iso3} has no build {build_id!r} under {where}.")
+        raise LedgerNotFoundError(f"{iso3} has no build {build_id!r} under {root_label}.")
 
     build_dir = country_dir / build_id
     manifest_path = build_dir / "manifest.json"
