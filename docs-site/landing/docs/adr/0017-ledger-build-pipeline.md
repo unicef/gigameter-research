@@ -44,7 +44,7 @@ Write `ledger.parquet` sorted by `created_timestamp`, so date filters in DuckDB 
 
 ### Pins
 
-Load each country's pins through the existing `delta_store.load_table(iso3)` path ([ADR 0006](0006-official-pins-delta-sharing.md)). Read the Delta table version with `delta_sharing.get_table_version`, wrapped by the injected Delta store so tests can fake it, immediately before and after the load. If the two differ, retry once, then fail that country. If the server does not report versions, record `null` and warn; the snapshot's sha256 still identifies it.
+Load each country's pins through the existing `delta_store.load_table(iso3)` path ([ADR 0006](0006-official-pins-delta-sharing.md)). Read the Delta table version with `delta_sharing.get_table_version`, wrapped by the injected Delta store so tests can fake it, immediately before and after the load. If the two differ, retry once, then fail that country. If the server does not report versions, record `null`, set `warnings.pins_version_unavailable`, and warn; the snapshot's sha256 still identifies it.
 
 Save `pins.parquet` with only the school ID, `latitude`, and `longitude`, under Delta's own column names, after `prepare_schools_frame` has accepted the table. It holds every school in the country's Delta table, not only schools with rows.
 
@@ -88,18 +88,19 @@ Write one `manifest.json` per country build with:
 - pins: Delta table version, pull time, row count, sha256, and pin warnings;
 - ledger: row count, sha256, declared-schema sha256, and sort key;
 - `coverage_by_month`: per `month_utc`, `rows_total`, `rows_with_coords`, `schools_any`, `schools_with_coords`;
-- warnings (listed below), with the previous `build_id` they compare against;
+- `notes.month_utc`: a fixed sentence saying that `month_utc` is a UTC month for coverage and provenance only;
+- warnings (listed below), with the previous `build_id` they compare against, and `pins_version_unavailable`, true exactly when the Delta table version is null;
 - versions of Python, pandas, pyarrow, timezonefinder, pytz, delta-sharing, and the Trino client.
 
 Take all four coverage counts from a separate aggregate query with the same filters and the same `data_as_of` cutoff. It counts `rows_total` and `schools_any` without the detected-coordinate filter, and `rows_with_coords` and `schools_with_coords` with it. Do not compute coverage from the ledger; the ledger is checked against it (failure check 9).
 
-Declare the manifest schema in Python, not as a JSON file: `.gitignore` ignores `*.json`, and a committed schema must not be silently untracked. Only these fields may be null or absent:
+Declare the manifest schema in Python, not as a JSON file: `.gitignore` ignores `*.json`, and a committed schema must not be silently untracked. `src/utils/ledger_manifest.py` holds it. Only these fields may be null or absent:
 
 - `delta_table_version` is null when the server does not report versions;
-- `previous_build_id`, `rows_vs_previous`, `pins_moved`, `pins_added`, and `pins_removed` are null on a country's first build;
+- `previous_build_id`, `rows_vs_previous`, `pins_moved`, `pins_added`, and `pins_removed` are null together on a country's first build, or when its previous build is unreadable;
 - the git diff hash is present only on a dirty build.
 
-`month_utc` is a UTC calendar month and a coverage and provenance measure only, never an analysis window. Trino has no facility time-zone cascade, and rows without coordinates cannot be shifted locally, so all four counts share the UTC basis. The future index page must label these months as UTC.
+`month_utc` is a UTC calendar month and a coverage and provenance measure only, never an analysis window. Trino has no facility time-zone cascade, and rows without coordinates cannot be shifted locally, so all four counts share the UTC basis. Every manifest repeats this in `notes.month_utc`. The future index page must label these months as UTC.
 
 ### Checks
 
@@ -138,7 +139,7 @@ Resolve builds through one module, `src/utils/ledger_store.py`: `resolve_ledger(
 
 The app lists countries with `list_countries()`, caches by `build_id`, and shows `data_as_of`, `build_id`, and the missing-pin counts from the manifest.
 
-`scripts/replay_versions.py` gains `--build ISO3[@build_id]`, resolved through `ledger_store`. The candidate's Track 3 reads that build's `pins.parquet`, the live-Delta path behind `--country` is removed, and the report records the `build_id`. The default baseline becomes the `v0.3.2` tag.
+`scripts/replay_versions.py` gains `--build ISO3[@build_id]`, resolved through `ledger_store`. The baseline's and the candidate's Track 3 both read that build's `pins.parquet`, so the two versions compare on the same pins. The live-Delta path behind `--country` is removed, and the report records the `build_id`. The default baseline becomes the `v0.3.2` tag.
 
 Do not migrate the legacy CSV ledgers. After the first full build, move them to an archive folder outside the resolver's view. No recorded replay is known to need them; see Open questions for the v0.3 validation ledger.
 

@@ -29,10 +29,10 @@ The three answers are reported separately and never merged into one flag. The me
 | Path | Contents |
 | --- | --- |
 | `src/spatial_intelligence/` | The spatial methodology: configuration, fix events, device mobility, facility anchors, and scoring |
-| `src/utils/` | Telemetry loading and local-time enrichment |
-| `sql/` | Queries that export telemetry ledgers from the GigaMeter database |
+| `src/utils/` | Telemetry loading, local-time enrichment, the ledger build, and the ledger store |
+| `sql/` | Queries that build telemetry ledgers from the GigaMeter database |
 | `app.py`, `tabs/` | Streamlit research dashboard |
-| `scripts/` | Research tools, such as replaying two methodology versions on one ledger |
+| `scripts/` | Research tools, such as replaying two methodology versions on one build, and syncing builds to the dashboard host |
 | `tests/` | Test suite |
 | `docs/` | Documentation source (MkDocs) |
 
@@ -46,30 +46,52 @@ cd gigameter-research
 pip install -e ".[dashboard,docs,dev]"
 ```
 
-The extras are optional: `dashboard` adds Streamlit, `docs` adds MkDocs and `mike`, and `dev` adds pytest. Code is imported from the repository root, for example `from src.spatial_intelligence.facility_validator import FacilityValidator`.
+The extras are optional: `dashboard` adds Streamlit, `docs` adds MkDocs and `mike`, `dev` adds pytest, and `build` adds the Trino and Delta Sharing clients for [ledger builds](#ledger-builds). Code is imported from the repository root, for example `from src.spatial_intelligence.facility_validator import FacilityValidator`.
 
 ## Configuration
 
-Analyses on exported ledger files need no credentials. Credentials are only needed to query the database or to load official pins, and are read from a `.env` file in the repository root. Never commit it. The two `GIGAMETER_*` settings are ordinary environment variables read by the dashboard.
+Analyses on a ledger build need no credentials. Credentials are needed only to build ledgers, to run the SQL templates, or to load official pins from Delta Sharing in library code. Settings are read from the process environment or a `.env` file in the repository root. Never commit it.
 
 | Variable | Needed for |
 | --- | --- |
+| `GIGAMETER_LEDGER_DIR` | The ledger root: builds are written there, and the dashboard, notebooks, and replays read from it. Required by the build; elsewhere it defaults to `data/spatial_confidence_ledger` under the repository |
+| `TRINO_HOST`, `TRINO_PORT`, `TRINO_USER` | Building ledgers, through the Trino port-forward |
+| `API_PROFILE_FILE_PATH`, `API_SHARE_NAME`, `API_SCHEMA_NAME` | Building ledgers, and loading official facility pins from Delta Sharing in library code (`country_iso3=...`) |
+| `GIGAMETER_SYNC_DEST` | `scripts/sync_ledgers.sh` only: the dashboard host's ledger root as an rsync destination. Read from the process environment, never from `.env` |
 | `DB_CONFIG` | Running the SQL templates in `sql/` (`query_name=...`) |
-| `API_PROFILE_FILE_PATH`, `API_SHARE_NAME`, `API_SCHEMA_NAME` | Loading official facility pins from Delta Sharing (`country_iso3=...`) |
-| `GIGAMETER_LEDGER_DIR` | Dashboard ledger folder (default `data/spatial_confidence_ledger`) |
-| `GIGAMETER_LIVE_PINS` | Set to `0` to start the dashboard with the pins stored in the ledger |
+
+The dashboard needs only `GIGAMETER_LEDGER_DIR`. It takes official pins from each build's pins snapshot, so the dashboard host needs no Delta Sharing credentials.
+
+### Ledger builds
+
+A build needs the `build` extra and the Trino port-forward:
+
+```bash
+pip install -e ".[build]"
+gigameter-build-ledger                  # every country, from one all-country query
+gigameter-build-ledger --country XXX    # one country, still full history
+```
+
+`python -m src.utils.ledger_build` runs the same command. Each run writes one immutable build per country, `{ISO3}/{build_id}/` with `ledger.parquet`, `pins.parquet`, and `manifest.json`, and moves the country's `LATEST` only after the build passes its checks. Uncommitted changes in `sql/` or `src/` stop the build unless `--allow-dirty` is passed; a dirty build gets a `-dirty` `build_id` and never becomes `LATEST`. The command exits non-zero and names every country it skipped or failed. The design is in [ADR 0017](docs-site/landing/docs/adr/0017-ledger-build-pipeline.md).
 
 ## Quick Start
 
 ```python
-from src.spatial_intelligence.facility_validator import FacilityValidator
+import pandas as pd
 
-validator = FacilityValidator(file_path="data/spatial_confidence_ledger/XXX/XXX_ledger.csv")
+from src.spatial_intelligence.facility_validator import FacilityValidator
+from src.utils.ledger_store import resolve_ledger
+
+build = resolve_ledger("XXX")   # the country's LATEST build; resolve_ledger("XXX", build_id) pins one
+validator = FacilityValidator(
+    file_path=build.ledger_path,
+    entity_pins=pd.read_parquet(build.pins_path),   # Track 3 on the build's own pins
+)
 audit = validator.run_national_facility_audit()   # one row per facility
 audit["location_verification_flag"].value_counts()
 ```
 
-A ledger is an export of `sql/fetch_spatial_confidence_ledger.sql` for one country. Telemetry can also be passed as a DataFrame or fetched with a SQL template. The [API overview](https://unicef.github.io/gigameter-research/latest/api/) explains the inputs, the processing order, and how to change settings, and the output columns are listed in [Blueprint Section 7](https://unicef.github.io/gigameter-research/latest/blueprint/technical_blueprint/#7-output-schema).
+A ledger is one country's measurements with Wi-Fi coordinates, written by a [ledger build](#ledger-builds) together with its pins snapshot and manifest. Find builds through `src.utils.ledger_store`, never by file date. Telemetry can also be passed as a DataFrame or fetched with a SQL template. The [API overview](https://unicef.github.io/gigameter-research/latest/api/) explains the inputs, the processing order, and how to change settings, and the output columns are listed in [Blueprint Section 7](https://unicef.github.io/gigameter-research/latest/blueprint/technical_blueprint/#7-output-schema).
 
 ## Research Dashboard
 
@@ -77,13 +99,13 @@ A ledger is an export of `sql/fetch_spatial_confidence_ledger.sql` for one count
 streamlit run app.py
 ```
 
-The dashboard reads one ledger per country from `data/spatial_confidence_ledger/{ISO3}/` and has four tabs: ledger governance, national audit, facility inspector, and device mobility. It is built to inspect research results, not to act on them, so it has no export or correction features.
+The dashboard reads each country's `LATEST` build from `GIGAMETER_LEDGER_DIR` as it is, runs every track on that build's pins, and shows the build's `data_as_of`, `build_id`, and the schools and rows without a pin. It makes no Delta Sharing call. It has four tabs: ledger governance, national audit, facility inspector, and device mobility. It is built to inspect research results, not to act on them, so it has no export or correction features.
 
 ## Data Handling
 
 Ledgers and audit outputs contain facility and device identifiers.
 
-* `data/`, CSV, and Parquet files are gitignored. Keep ledgers and analysis outputs out of the repository.
+* `data/`, CSV, and Parquet files are gitignored. Keep ledgers and analysis outputs out of the repository. Ledger builds, pins snapshots, and manifests stay on the laptop and the dashboard host.
 * Facility locations come only from the Wi-Fi geolocation result (`detected_latitude`, `detected_longitude`). The coarse IP location in `client_info` is never used as a facility position.
 
 ## Development
