@@ -5,8 +5,8 @@ Purpose: Build one immutable ledger per country from a single all-country
          official pins, and move each country's LATEST.
 
 Usage:
-    gigameter-build-ledger [--country XXX]
-    python -m src.utils.ledger_build [--country XXX]
+    gigameter-build-ledger [--country XXX] [--allow-dirty]
+    python -m src.utils.ledger_build [--country XXX] [--allow-dirty]
 """
 
 import argparse
@@ -15,12 +15,14 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -37,7 +39,16 @@ from src.utils.ledger_pins import (
 )
 from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
 from src.utils.ledger_source import LedgerSource, TrinoSource
-from src.utils.ledger_store import LEDGER_DIR_ENV, Build, LedgerNotFoundError, resolve_ledger
+from src.utils.ledger_store import (
+    LATEST_FILE,
+    LEDGER_DIR_ENV,
+    LEDGER_FILE,
+    MANIFEST_FILE,
+    PINS_FILE,
+    Build,
+    LedgerNotFoundError,
+    resolve_ledger,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,9 +56,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
 COVERAGE_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_coverage.sql"
 COVERAGE_COUNTS = ("rows_total", "rows_with_coords", "schools_any", "schools_with_coords")
+WATCHED_FOLDERS = ("sql", "src")
 MIN_APP_VERSION = "2.0.2"
 VERSION_PREFIX = re.compile(r"^[0-9]+(\.[0-9]+)*")
 MANIFEST_VERSION = 1
+LOCK_FILE = ".build.lock"
 SORT_KEY = "created_timestamp"
 PIN_COLUMNS = ("latitude", "longitude")
 REQUIRED_ENVIRONMENT = (
@@ -61,12 +74,25 @@ REQUIRED_ENVIRONMENT = (
 )
 
 
+class BuildRefusedError(RuntimeError):
+    """The build did not start: nothing was queried, written, or moved."""
+
+
 @dataclass(frozen=True)
 class GitState:
-    """The commit the build runs from."""
+    """
+    The commit the build runs from, and a hash of the uncommitted changes
+    under `sql/` and `src/`, None when there are none.
+    """
 
     commit: str
     short_sha: str
+    diff_sha256: Optional[str] = None
+
+    @property
+    def dirty(self) -> bool:
+        """Whether `sql/` or `src/` has uncommitted changes."""
+        return self.diff_sha256 is not None
 
 
 @dataclass(frozen=True)
@@ -79,6 +105,7 @@ class RunSummary:
     failed: Dict[str, str]
     skipped: Dict[str, str]
     rows_null_iso3: int
+    dirty: bool = False
 
     @property
     def exit_status(self) -> int:
@@ -93,17 +120,27 @@ class RunSummary:
         lines += [f"{iso3} skipped: {reason}" for iso3, reason in self.skipped.items()]
         if self.rows_null_iso3:
             lines.append(
-                f"rows_null_iso3: {self.rows_null_iso3} rows have a null iso3_code "
-                "and belong to no country"
+                f"rows_null_iso3: {self.rows_null_iso3} rows have a null or blank "
+                "iso3_code and belong to no country"
             )
         if not self.built:
             lines.append("No country was built.")
+        elif self.dirty:
+            lines.append("Dirty build: no LATEST moved; name these builds by build_id.")
         return "\n".join(lines)
 
 
 def make_build_id(started: datetime, git: GitState) -> str:
-    """Name a build by its UTC start time and the git short sha."""
-    return f"{started:%Y%m%dT%H%M%SZ}-{git.short_sha}"
+    """Name a build by its UTC start time and the git short sha, with `-dirty` for a dirty tree."""
+    return f"{started:%Y%m%dT%H%M%SZ}-{git.short_sha}" + ("-dirty" if git.dirty else "")
+
+
+def _git_manifest(git: GitState) -> Dict[str, Any]:
+    """The manifest's `git` entry; `diff_sha256` is present only on a dirty build."""
+    entry: Dict[str, Any] = {"commit": git.commit, "dirty": git.dirty}
+    if git.dirty:
+        entry["diff_sha256"] = git.diff_sha256
+    return entry
 
 
 def _utc_text(moment: datetime) -> str:
@@ -222,14 +259,23 @@ def _count_row_warnings(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
 def _previous_build(ledger_root: Path, iso3: str) -> Optional[Build]:
     """
     The build the country's LATEST names before this run moves it, or None
-    when it has no LATEST or its LATEST names a missing build, which is warned.
+    when it has no LATEST, or its LATEST names a missing build or one whose
+    manifest is not JSON, which is warned.
     """
+    latest = ledger_root / iso3 / LATEST_FILE
     try:
         return resolve_ledger(iso3, environ={LEDGER_DIR_ENV: str(ledger_root)})
     except LedgerNotFoundError as exc:
-        if (ledger_root / iso3 / "LATEST").is_file():
+        if latest.is_file():
             logger.warning("%s: no previous build to compare against: %s", iso3, exc)
-        return None
+    except ValueError as exc:
+        logger.warning(
+            "%s: previous build %s has an unreadable manifest, so nothing is compared against it: %s",
+            iso3,
+            latest.read_text().strip(),
+            exc,
+        )
+    return None
 
 
 def _pins_by_school(snapshot: pd.DataFrame) -> pd.DataFrame:
@@ -262,16 +308,30 @@ def _compare_with_previous(
     previous: Optional[Build], row_count: int, snapshot: pd.DataFrame, iso3: str
 ) -> Dict[str, Any]:
     """
-    Changes since the country's previous LATEST, all null on its first build.
+    Changes since the country's previous LATEST, all null on its first build
+    and when the previous build's row count or pins snapshot is unreadable,
+    which is warned.
 
     `rows_vs_previous` is this build's row count minus the previous build's,
     so a drop is negative and logged as a warning naming the previous build.
     """
+    if previous is not None:
+        try:
+            previous_rows = int(previous.manifest["ledger"]["rows"])
+            pin_changes = _count_pin_changes(pd.read_parquet(previous.pins_path), snapshot)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            logger.warning(
+                "%s: previous build %s is unreadable, so nothing is compared against it: %s",
+                iso3,
+                previous.build_id,
+                exc,
+            )
+            previous = None
     if previous is None:
         return dict.fromkeys(
             ("rows_vs_previous", "pins_moved", "pins_added", "pins_removed", "previous_build_id")
         )
-    rows_vs_previous = row_count - int(previous.manifest["ledger"]["rows"])
+    rows_vs_previous = row_count - previous_rows
     if rows_vs_previous < 0:
         logger.warning(
             "%s: %d fewer rows than the previous LATEST, build %s",
@@ -279,7 +339,6 @@ def _compare_with_previous(
             -rows_vs_previous,
             previous.build_id,
         )
-    pin_changes = _count_pin_changes(pd.read_parquet(previous.pins_path), snapshot)
     if any(pin_changes.values()):
         logger.warning(
             "%s: since build %s, %d pins moved more than %s m, %d were added, and %d removed",
@@ -304,8 +363,9 @@ def _version_key(version: Any) -> Optional[Tuple[int, ...]]:
 
 
 def _country_codes(frame: pd.DataFrame) -> pd.Series:
-    """The country folder each row belongs to."""
-    return frame["iso3_code"].str.strip().str.upper()
+    """The country folder each row belongs to, null for a null or blank iso3_code."""
+    codes = frame["iso3_code"].str.strip().str.upper()
+    return codes.mask(codes == "")
 
 
 def _check_ledger(ledger: pd.DataFrame, *, iso3: str, data_as_of: pd.Timestamp) -> None:
@@ -415,23 +475,79 @@ def _write_build(
     pins_parquet: bytes,
     manifest: Dict[str, Any],
 ) -> Path:
-    """Write the build to a temporary folder, then rename it into place."""
+    """
+    Write the build to a hidden temporary folder, then rename it into place.
+    A failure removes the temporary folder, so no half-written build remains.
+    """
     country_dir.mkdir(parents=True, exist_ok=True)
     staging = country_dir / f".{build_id}.tmp"
     staging.mkdir()
-    pq.write_table(ledger, staging / "ledger.parquet")
-    (staging / "pins.parquet").write_bytes(pins_parquet)
-    (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    final = country_dir / build_id
-    os.rename(staging, final)
+    try:
+        pq.write_table(ledger, staging / LEDGER_FILE)
+        (staging / PINS_FILE).write_bytes(pins_parquet)
+        (staging / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2) + "\n")
+        final = country_dir / build_id
+        os.rename(staging, final)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return final
 
 
 def _point_latest(country_dir: Path, build_id: str) -> None:
     """Replace LATEST by atomic rename."""
-    staging = country_dir / ".LATEST.tmp"
+    staging = country_dir / f".{LATEST_FILE}.tmp"
     staging.write_text(build_id + "\n")
-    os.replace(staging, country_dir / "LATEST")
+    os.replace(staging, country_dir / LATEST_FILE)
+
+
+def _is_running(pid: int) -> bool:
+    """Whether a process with `pid` runs on this machine."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_refusal(lock: Path) -> str:
+    """Why the lock file already at `lock` blocks this build."""
+    unreadable = f"{lock} exists but names no PID and build_id; delete it if no build is running"
+    try:
+        pid_text, held_id = lock.read_text().split()
+        pid = int(pid_text)
+    except (OSError, ValueError):
+        return unreadable
+    if pid <= 0:
+        return unreadable
+    if _is_running(pid):
+        return f"another build holds {lock}: PID {pid}, build_id {held_id}; wait for it to finish"
+    return (
+        f"stale lock {lock}: PID {pid} (build_id {held_id}) is not running on this machine; "
+        "delete it if no build is running, then rerun"
+    )
+
+
+@contextmanager
+def _build_lock(ledger_root: Path, build_id: str) -> Iterator[None]:
+    """
+    Hold the lock file at the ledger root, holding this PID and `build_id`,
+    for one build. An existing lock refuses the build and is left in place.
+    """
+    ledger_root.mkdir(parents=True, exist_ok=True)
+    lock = ledger_root / LOCK_FILE
+    try:
+        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        raise BuildRefusedError(_lock_refusal(lock)) from None
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(f"{os.getpid()}\n{build_id}\n")
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def build_ledgers(
@@ -442,6 +558,7 @@ def build_ledgers(
     clock: Callable[[], datetime],
     git: GitState,
     country: Optional[str] = None,
+    allow_dirty: bool = False,
 ) -> RunSummary:
     """
     Build a ledger, pins snapshot, and manifest for every country from one
@@ -452,24 +569,64 @@ def build_ledgers(
         delta_store: Reads each country's pins and Delta table version.
         ledger_root: Folder holding one `{ISO3}/` folder per country.
         clock: Returns the current UTC time; its first reading is the build start.
-        git: The commit the build runs from.
+        git: The commit the build runs from and whether `sql/` or `src/` is dirty.
         country: Build only this ISO3 code from the all-country result.
+        allow_dirty: Build from a dirty tree. The build_id ends in `-dirty`
+            and no LATEST moves.
 
     Returns:
         The shared build_id, the data_as_of cutoff, the build folder of every
         country built, the reason for every country that failed its checks
         or had no usable pins table, every coverage-query country with no
-        rows with coordinates, and the count of rows with a null iso3_code.
+        rows with coordinates, and the count of rows with a null or blank
+        iso3_code.
         A failed or skipped country gets no build folder and keeps its LATEST.
         Each manifest's warnings compare against the country's previous LATEST.
 
     Raises:
+        BuildRefusedError: `sql/` or `src/` has uncommitted changes and
+            `allow_dirty` is false, or another build's lock is at the ledger
+            root. Nothing is queried or written, and a lock is never broken.
         DeltaUnavailableError: Delta Sharing is unreachable or refuses the
             credentials. Every country's pins load before any build is
             written, so nothing is written and no LATEST moves.
+
+    Every LATEST moves only after every country's build is in place, so any
+    other error while writing leaves every LATEST where it was. The builds
+    already renamed into place stay, and no half-written folder remains.
     """
+    if git.dirty and not allow_dirty:
+        raise BuildRefusedError(
+            "sql/ or src/ has uncommitted changes; commit them, or pass --allow-dirty "
+            "for a dirty build that never moves LATEST"
+        )
     started = clock().replace(microsecond=0)
     build_id = make_build_id(started, git)
+    with _build_lock(ledger_root, build_id):
+        return _build_countries(
+            source=source,
+            delta_store=delta_store,
+            ledger_root=ledger_root,
+            clock=clock,
+            git=git,
+            country=country,
+            started=started,
+            build_id=build_id,
+        )
+
+
+def _build_countries(
+    *,
+    source: LedgerSource,
+    delta_store: PinsStore,
+    ledger_root: Path,
+    clock: Callable[[], datetime],
+    git: GitState,
+    country: Optional[str],
+    started: datetime,
+    build_id: str,
+) -> RunSummary:
+    """The body of `build_ledgers`, run while holding the build lock."""
     data_as_of = _utc_text(started)
     params = [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"]
     result = source.fetch(LEDGER_SQL.read_text(), params, build_id=build_id)
@@ -483,9 +640,11 @@ def build_ledgers(
     }
     coverage_by_country = _coverage_by_country(coverage.frame)
     frame = result.frame
-    rows_null_iso3 = int(frame["iso3_code"].isna().sum())
+    rows_null_iso3 = int(_country_codes(frame).isna().sum())
     if rows_null_iso3:
-        logger.warning("%d rows have a null iso3_code and belong to no country", rows_null_iso3)
+        logger.warning(
+            "%d rows have a null or blank iso3_code and belong to no country", rows_null_iso3
+        )
     wanted = country.upper() if country else None
     if wanted:
         frame = frame[_country_codes(frame) == wanted]
@@ -532,6 +691,7 @@ def build_ledgers(
             "country_iso3": iso3,
             "data_as_of": data_as_of,
             "min_app_version": MIN_APP_VERSION,
+            "git": _git_manifest(git),
             "coverage_query": coverage_query,
             "pins": {
                 "delta_table_version": country_pins.delta_table_version,
@@ -555,8 +715,9 @@ def build_ledgers(
         }
         built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_parquet, manifest)
 
-    for iso3 in built:
-        _point_latest(ledger_root / iso3, build_id)
+    if not git.dirty:
+        for iso3 in built:
+            _point_latest(ledger_root / iso3, build_id)
     return RunSummary(
         build_id=build_id,
         data_as_of=data_as_of,
@@ -564,6 +725,7 @@ def build_ledgers(
         failed=failed,
         skipped=skipped,
         rows_null_iso3=rows_null_iso3,
+        dirty=git.dirty,
     )
 
 
@@ -573,18 +735,32 @@ def missing_environment(environ: Mapping[str, str]) -> List[str]:
 
 
 def read_git_state(repo_root: Path = REPO_ROOT) -> GitState:
-    """The commit checked out in `repo_root`."""
+    """
+    The commit checked out in `repo_root`, with a sha256 over the diff
+    against it and the untracked, non-ignored files under `sql/` and `src/`.
+    """
 
-    def rev_parse(*args: str) -> str:
+    def git(*args: str) -> bytes:
         return subprocess.run(
-            ["git", "rev-parse", *args, "HEAD"],
-            cwd=repo_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
+            ["git", *args], cwd=repo_root, check=True, capture_output=True
+        ).stdout
 
-    return GitState(commit=rev_parse(), short_sha=rev_parse("--short"))
+    commit = git("rev-parse", "HEAD").decode().strip()
+    short_sha = git("rev-parse", "--short", "HEAD").decode().strip()
+    diff = git("diff", "HEAD", "--binary", "--", *WATCHED_FOLDERS)
+    untracked = sorted(
+        path
+        for path in git(
+            "ls-files", "--others", "--exclude-standard", "-z", "--", *WATCHED_FOLDERS
+        ).split(b"\0")
+        if path
+    )
+    if not diff and not untracked:
+        return GitState(commit=commit, short_sha=short_sha)
+    digest = hashlib.sha256(diff)
+    for path in untracked:
+        digest.update(b"\0" + path + b"\0" + (repo_root / path.decode()).read_bytes())
+    return GitState(commit=commit, short_sha=short_sha, diff_sha256=digest.hexdigest())
 
 
 def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
@@ -596,6 +772,12 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         "--country",
         metavar="XXX",
         help="Build only this ISO3 country from the all-country result.",
+    )
+    parser.add_argument(
+        "--allow-dirty",
+        action="store_true",
+        help="Build with uncommitted changes under sql/ or src/; the build is "
+        "named -dirty and never moves LATEST.",
     )
     return parser.parse_args(argv)
 
@@ -634,7 +816,11 @@ def main(
             clock=lambda: datetime.now(timezone.utc),
             git=read_git_state(),
             country=args.country,
+            allow_dirty=args.allow_dirty,
         )
+    except BuildRefusedError as exc:
+        print(f"Build refused: {exc}", file=sys.stderr)
+        return 2
     except DeltaUnavailableError as exc:
         print(f"Run failed; nothing was written and no LATEST moved: {exc}", file=sys.stderr)
         return 1

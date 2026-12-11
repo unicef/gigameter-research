@@ -19,7 +19,11 @@ from dotenv import dotenv_values
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LEDGER_ROOT = REPO_ROOT / "data" / "spatial_confidence_ledger"
 LEDGER_DIR_ENV = "GIGAMETER_LEDGER_DIR"
-BUILD_FILES = ("ledger.parquet", "pins.parquet", "manifest.json")
+LEDGER_FILE = "ledger.parquet"
+PINS_FILE = "pins.parquet"
+MANIFEST_FILE = "manifest.json"
+LATEST_FILE = "LATEST"
+BUILD_FILES = (LEDGER_FILE, PINS_FILE, MANIFEST_FILE)
 
 
 class LedgerNotFoundError(FileNotFoundError):
@@ -63,13 +67,18 @@ def _require_root(environ: Optional[Mapping[str, str]]) -> Tuple[Path, str]:
 
 
 def _is_build(build_dir: Path) -> bool:
-    """Whether `build_dir` holds a ledger, pins snapshot, and manifest."""
+    """
+    Whether `build_dir` holds a ledger, pins snapshot, and manifest. A hidden
+    folder is a build still being written and never counts.
+    """
+    if build_dir.name.startswith("."):
+        return False
     return all((build_dir / name).is_file() for name in BUILD_FILES)
 
 
 def _read_latest(country_dir: Path) -> Optional[str]:
     """The build_id in the country's LATEST, or None when there is no LATEST."""
-    latest = country_dir / "LATEST"
+    latest = country_dir / LATEST_FILE
     return latest.read_text().strip() if latest.is_file() else None
 
 
@@ -151,12 +160,12 @@ def resolve_ledger(
         raise LedgerNotFoundError(f"{iso3} has no build {build_id!r} under {root_label}.")
 
     build_dir = country_dir / build_id
-    manifest_path = build_dir / "manifest.json"
+    manifest_path = build_dir / MANIFEST_FILE
     return Build(
         iso3=iso3,
         build_id=build_id,
-        ledger_path=build_dir / "ledger.parquet",
-        pins_path=build_dir / "pins.parquet",
+        ledger_path=build_dir / LEDGER_FILE,
+        pins_path=build_dir / PINS_FILE,
         manifest_path=manifest_path,
         manifest=json.loads(manifest_path.read_text()),
     )

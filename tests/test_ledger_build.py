@@ -1,8 +1,12 @@
 """Ledger build tests. Offline: fake source, fake Delta store, synthetic rows."""
 
+import errno
 import hashlib
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -14,9 +18,10 @@ import pyarrow.parquet as pq
 import pytest
 from ledger_fixtures import coverage_row, ledger_row
 
-from src.utils.ledger_build import GitState, build_ledgers
+from src.utils.ledger_build import BuildRefusedError, GitState, build_ledgers, main
 from src.utils.ledger_pins import DeltaUnavailableError, PinsTableMissingError
 from src.utils.ledger_source import QueryStats, SourceResult
+from src.utils.ledger_store import list_countries, resolve_ledger
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
@@ -28,6 +33,7 @@ COUNTRY_B = "QQB"
 STARTED = datetime(2026, 12, 10, 17, 15, tzinfo=timezone.utc)
 GIT = GitState(commit="abc1234" + "0" * 33, short_sha="abc1234")
 BUILD_ID = "20261210T171500Z-abc1234"
+DIRTY_GIT = GitState(commit=GIT.commit, short_sha=GIT.short_sha, diff_sha256="d" * 64)
 LATER = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
 LATER_ID = "20261211T090000Z-abc1234"
 BUILD_FILES = {"ledger.parquet", "pins.parquet", "manifest.json"}
@@ -136,14 +142,24 @@ def _delta() -> FakeDelta:
     )
 
 
-def _build(root: Path, *, source=None, delta=None, started=STARTED, country=None):
+def _build(
+    root: Path,
+    *,
+    source=None,
+    delta=None,
+    started=STARTED,
+    country=None,
+    git=GIT,
+    allow_dirty=False,
+):
     return build_ledgers(
         source=source or FakeSource(_ledger_rows()),
         delta_store=delta or _delta(),
         ledger_root=root,
         clock=lambda: started,
-        git=GIT,
+        git=git,
         country=country,
+        allow_dirty=allow_dirty,
     )
 
 
@@ -178,6 +194,7 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
         "country_iso3": COUNTRY_B,
         "data_as_of": "2026-12-10T17:15:00Z",
         "min_app_version": "2.0.2",
+        "git": {"commit": GIT.commit, "dirty": False},
         "coverage_query": {
             "file": "sql/fetch_spatial_confidence_ledger_coverage.sql",
             "sha256": hashlib.sha256(COVERAGE_SQL.read_bytes()).hexdigest(),
@@ -528,24 +545,71 @@ def test_unreachable_delta_fails_the_run_before_anything_is_written(tmp_path):
         _assert_previous_latest_kept(tmp_path, iso3)
 
 
-def test_main_reports_unavailable_delta_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+class _FixedDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return STARTED
+
+
+def _patch_main(monkeypatch, root: Path, *, delta=None, git=GIT) -> dict:
+    """Point `main` at the fakes and `git`; return the environment to pass it."""
     import src.utils.ledger_build as ledger_build
 
-    delta = _delta()
-    delta.errors = {COUNTRY_A: DeltaUnavailableError("Delta Sharing refused the credentials")}
+    delta = delta or _delta()
     monkeypatch.setattr(ledger_build.TrinoSource, "from_environ",
                         classmethod(lambda cls, environ: FakeSource(_ledger_rows())))
     monkeypatch.setattr(ledger_build.DeltaPinsStore, "from_environ",
                         classmethod(lambda cls, environ: delta))
-    monkeypatch.setattr(ledger_build, "read_git_state", lambda: GIT)
+    monkeypatch.setattr(ledger_build, "read_git_state", lambda: git)
+    monkeypatch.setattr(ledger_build, "datetime", _FixedDatetime)
     environ = {name: "set" for name in ledger_build.REQUIRED_ENVIRONMENT}
-    environ["GIGAMETER_LEDGER_DIR"] = str(tmp_path)
+    environ["GIGAMETER_LEDGER_DIR"] = str(root)
+    return environ
 
-    status = ledger_build.main([], environ=environ)
+
+def test_main_reports_unavailable_delta_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+    delta = _delta()
+    delta.errors = {COUNTRY_A: DeltaUnavailableError("Delta Sharing refused the credentials")}
+    environ = _patch_main(monkeypatch, tmp_path, delta=delta)
+
+    status = main([], environ=environ)
 
     assert status != 0
     assert "refused the credentials" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_main_refuses_a_dirty_tree_without_allow_dirty(tmp_path, monkeypatch, capsys):
+    environ = _patch_main(monkeypatch, tmp_path, git=DIRTY_GIT)
+
+    status = main([], environ=environ)
+
+    assert status != 0
+    assert "--allow-dirty" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_main_with_allow_dirty_writes_a_dirty_build_without_latest(tmp_path, monkeypatch, capsys):
+    environ = _patch_main(monkeypatch, tmp_path, git=DIRTY_GIT)
+
+    status = main(["--allow-dirty"], environ=environ)
+
+    assert status == 0
+    assert BUILD_ID + "-dirty" in capsys.readouterr().out
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        assert {p.name for p in (tmp_path / iso3).iterdir()} == {BUILD_ID + "-dirty"}
+
+
+def test_main_reports_a_held_lock_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+    environ = _patch_main(monkeypatch, tmp_path)
+    lock = tmp_path / ".build.lock"
+    lock.write_text(f"{os.getpid()}\n20261211T080000Z-fff0000\n")
+
+    status = main([], environ=environ)
+
+    assert status != 0
+    assert str(lock) in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == [".build.lock"]
 
 
 def test_a_country_without_a_delta_table_is_skipped_and_keeps_its_latest(tmp_path):
@@ -793,6 +857,42 @@ def test_a_latest_naming_a_missing_build_records_null_comparisons_and_warns(tmp_
     )
 
 
+def _drop_ledger_rows(manifest_path: Path) -> None:
+    manifest = json.loads(manifest_path.read_text())
+    del manifest["ledger"]["rows"]
+    manifest_path.write_text(json.dumps(manifest))
+
+
+PREVIOUS_BUILD_CORRUPTIONS = {
+    "manifest without ledger.rows": lambda build_dir: _drop_ledger_rows(build_dir / "manifest.json"),
+    "manifest that is not JSON": lambda build_dir: (build_dir / "manifest.json").write_text("{"),
+    "unreadable pins.parquet": lambda build_dir: (build_dir / "pins.parquet").write_bytes(b"PAR"),
+    "pins.parquet without latitude": lambda build_dir: pd.DataFrame(
+        {"school_id_giga": ["school-a1"], "longitude": [20.001]}
+    ).to_parquet(build_dir / "pins.parquet"),
+}
+
+
+@pytest.mark.parametrize(
+    "corrupt", PREVIOUS_BUILD_CORRUPTIONS.values(), ids=PREVIOUS_BUILD_CORRUPTIONS.keys()
+)
+def test_a_corrupt_previous_build_records_null_comparisons_for_that_country_only(
+    tmp_path, caplog, corrupt
+):
+    _build(tmp_path)
+    corrupt(tmp_path / COUNTRY_A / BUILD_ID)
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, started=LATER)
+
+    assert summary.exit_status == 0
+    assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
+    assert _manifest(tmp_path, COUNTRY_A, LATER_ID)["warnings"] == FIRST_BUILD_WARNINGS
+    assert (tmp_path / COUNTRY_A / "LATEST").read_text() == LATER_ID + "\n"
+    assert any(COUNTRY_A in r.message and BUILD_ID in r.message for r in caplog.records)
+    assert _manifest(tmp_path, COUNTRY_B, LATER_ID)["warnings"]["previous_build_id"] == BUILD_ID
+
+
 def test_rows_with_a_null_device_id_or_zero_zero_coordinates_are_counted(tmp_path, caplog):
     frame = pd.DataFrame(
         [
@@ -934,8 +1034,184 @@ def test_rows_with_a_null_iso3_code_are_counted_and_warned_in_the_run_summary(tm
     assert any("iso3_code" in r.message for r in caplog.records)
 
 
+def test_blank_iso3_codes_count_as_null_and_never_write_into_the_ledger_root(tmp_path):
+    frame = pd.concat(
+        [
+            _ledger_rows(),
+            pd.DataFrame([
+                ledger_row(6, COUNTRY_A, "school-x1", "2026-11-05T08:00:00", iso3_code=""),
+                ledger_row(7, COUNTRY_A, "school-x2", "2026-11-06T08:00:00", iso3_code="   "),
+                ledger_row(8, COUNTRY_A, "school-x3", "2026-11-07T08:00:00", iso3_code=None),
+            ]),
+        ],
+        ignore_index=True,
+    )
+    coverage = pd.concat(
+        [_agreeing_coverage(), _coverage(("", "2026-11", 2, 2, 2, 2), (" ", "2026-11", 1, 1, 1, 1))],
+        ignore_index=True,
+    )
+
+    summary = _build(tmp_path, source=FakeSource(frame, coverage))
+
+    assert summary.rows_null_iso3 == 3
+    assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
+    assert summary.failed == {} and summary.skipped == {}
+    assert sorted(p.name for p in tmp_path.iterdir()) == [COUNTRY_A, COUNTRY_B]
+
+
 def test_a_run_without_null_iso3_codes_counts_zero(tmp_path):
     summary = _build(tmp_path)
 
     assert summary.rows_null_iso3 == 0
     assert "rows_null_iso3" not in summary.report()
+
+
+def test_a_dirty_tree_is_refused_before_any_query_without_allow_dirty(tmp_path):
+    source = FakeSource(_ledger_rows())
+    delta = _delta()
+
+    with pytest.raises(BuildRefusedError, match="--allow-dirty"):
+        _build(tmp_path, source=source, delta=delta, git=DIRTY_GIT)
+
+    assert source.calls == []
+    assert delta.calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_allowed_dirty_build_is_named_and_marked_dirty_and_never_moves_latest(tmp_path):
+    _build(tmp_path)
+    dirty_id = LATER_ID + "-dirty"
+
+    summary = _build(tmp_path, started=LATER, git=DIRTY_GIT, allow_dirty=True)
+
+    assert summary.build_id == dirty_id
+    assert summary.exit_status == 0
+    assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        country_dir = tmp_path / iso3
+        assert (country_dir / "LATEST").read_text() == BUILD_ID + "\n"
+        assert {p.name for p in (country_dir / dirty_id).iterdir()} == BUILD_FILES
+        manifest = _manifest(tmp_path, iso3, dirty_id)
+        assert manifest["build_id"] == dirty_id
+        assert manifest["git"] == {"commit": GIT.commit, "dirty": True, "diff_sha256": "d" * 64}
+    assert "LATEST" in summary.report() and "dirty" in summary.report()
+
+
+def test_a_first_dirty_build_writes_no_latest(tmp_path):
+    summary = _build(tmp_path, git=DIRTY_GIT, allow_dirty=True)
+
+    assert sorted(summary.built) == [COUNTRY_A, COUNTRY_B]
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        assert {p.name for p in (tmp_path / iso3).iterdir()} == {BUILD_ID + "-dirty"}
+
+
+def test_allow_dirty_on_a_clean_tree_is_a_clean_build(tmp_path):
+    summary = _build(tmp_path, allow_dirty=True)
+
+    assert summary.build_id == BUILD_ID
+    assert (tmp_path / COUNTRY_A / "LATEST").read_text() == BUILD_ID + "\n"
+    assert _manifest(tmp_path, COUNTRY_A)["git"] == {"commit": GIT.commit, "dirty": False}
+
+
+class LockWitness(FakeSource):
+    """A fake source that records the build lock's contents when each query runs."""
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(_ledger_rows())
+        self.lock = root / ".build.lock"
+        self.seen: list = []
+
+    def fetch(self, sql: str, params, *, build_id: str) -> SourceResult:
+        self.seen.append(self.lock.read_text() if self.lock.exists() else None)
+        return super().fetch(sql, params, build_id=build_id)
+
+
+def test_a_build_holds_a_lock_with_its_pid_and_build_id_and_releases_it(tmp_path):
+    source = LockWitness(tmp_path)
+
+    _build(tmp_path, source=source)
+
+    assert source.seen == [f"{os.getpid()}\n{BUILD_ID}\n"] * 2
+    assert not source.lock.exists()
+
+
+def test_a_run_that_fails_releases_its_lock(tmp_path):
+    delta = _delta()
+    delta.errors = {COUNTRY_A: DeltaUnavailableError("Delta Sharing is unreachable")}
+
+    with pytest.raises(DeltaUnavailableError):
+        _build(tmp_path, delta=delta)
+
+    assert not (tmp_path / ".build.lock").exists()
+
+
+def _dead_pid() -> int:
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    return process.pid
+
+
+@pytest.mark.parametrize(
+    ("holder", "reason"),
+    [(os.getpid, "another build"), (_dead_pid, "stale")],
+    ids=["running holder", "stale lock"],
+)
+def test_a_lock_blocks_a_second_build_and_is_never_broken(tmp_path, holder, reason):
+    _build(tmp_path)
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    lock = tmp_path / ".build.lock"
+    held = f"{holder()}\n20261211T080000Z-fff0000\n"
+    lock.write_text(held)
+    source = FakeSource(_ledger_rows())
+
+    with pytest.raises(BuildRefusedError) as error:
+        _build(tmp_path, source=source, started=LATER)
+
+    message = str(error.value)
+    assert reason in message
+    assert held.split()[0] in message and "20261211T080000Z-fff0000" in message
+    assert str(lock) in message
+    assert lock.read_text() == held
+    assert source.calls == []
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*") if p != lock) == before
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        _assert_previous_latest_kept(tmp_path, iso3)
+
+
+def test_a_failure_after_some_countries_are_written_leaves_consumers_where_they_were(
+    tmp_path, monkeypatch
+):
+    _build(tmp_path)
+    previous = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    write_text = Path.write_text
+
+    def disk_full_on_the_second_manifest(path, *args, **kwargs):
+        if path.name == "manifest.json" and COUNTRY_B in path.parts:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", disk_full_on_the_second_manifest)
+
+    with pytest.raises(OSError, match="No space left"):
+        _build(tmp_path, started=LATER)
+
+    monkeypatch.undo()
+    assert {p: (tmp_path / p).read_bytes() for p in previous} == previous
+    environ = {"GIGAMETER_LEDGER_DIR": str(tmp_path)}
+    assert list_countries(environ=environ) == [COUNTRY_A, COUNTRY_B]
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        assert resolve_ledger(iso3, environ=environ).build_id == BUILD_ID
+    assert [p for p in tmp_path.rglob(".*")] == []
+    for build_dir in (p for p in tmp_path.glob("*/*") if p.is_dir()):
+        assert {p.name for p in build_dir.iterdir()} == BUILD_FILES
+
+
+def test_an_unreadable_lock_is_reported_and_kept(tmp_path):
+    lock = tmp_path / ".build.lock"
+    lock.write_text("not a pid\n")
+
+    with pytest.raises(BuildRefusedError, match="delete it"):
+        _build(tmp_path)
+
+    assert lock.read_text() == "not a pid\n"
+    assert [p.name for p in tmp_path.iterdir()] == [".build.lock"]

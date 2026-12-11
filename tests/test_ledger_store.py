@@ -141,6 +141,21 @@ def test_list_countries_returns_only_folders_with_a_valid_latest(tmp_path):
     assert list_countries(environ=_environ(tmp_path)) == [COUNTRY_A, COUNTRY_B]
 
 
+def test_a_staging_folder_left_by_a_killed_build_never_resolves(tmp_path):
+    staging = "." + NEW_BUILD + ".tmp"
+    _fake_build(tmp_path, COUNTRY_A, staging)
+    _fake_build(tmp_path, COUNTRY_B, OLD_BUILD)
+    _fake_build(tmp_path, COUNTRY_B, staging)
+    _fake_latest(tmp_path, COUNTRY_B, staging)
+
+    with pytest.raises(LedgerNotFoundError, match=staging):
+        resolve_ledger(COUNTRY_A, staging, environ=_environ(tmp_path))
+    with pytest.raises(LedgerNotFoundError, match=staging):
+        resolve_ledger(COUNTRY_B, environ=_environ(tmp_path))
+    with pytest.raises(LedgerNotFoundError, match="No ledgers"):
+        list_countries(environ=_environ(tmp_path))
+
+
 def _assert_names_variable_and_root(error: pytest.ExceptionInfo, root: Path) -> None:
     message = str(error.value)
     assert "GIGAMETER_LEDGER_DIR" in message
