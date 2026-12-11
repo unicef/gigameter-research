@@ -2,10 +2,11 @@
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from ledger_fixtures import fake_build
 
-from scripts.replay_versions import parse_args, resolve_inputs
+from scripts.replay_versions import parse_args, report, resolve_inputs
 from src.utils.ledger_store import LedgerNotFoundError
 
 COUNTRY_A = "QQA"
@@ -95,3 +96,46 @@ def test_arguments_without_exactly_one_well_formed_source_are_rejected(argv):
 
 def test_the_default_baseline_is_the_frozen_v0_3_2_tag():
     assert parse_args(["--build", COUNTRY_A]).baseline_ref == "v0.3.2"
+
+
+def _audit() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "school_id_giga": ["school-1", "school-2"],
+            "location_verification_flag": ["VERIFIED", "GOVT_PIN_MISMATCH"],
+            "govt_displacement_m": [10.0, 900.0],
+            "location_confidence_level": ["HIGH", "LOW"],
+            "recommended_action": ["NONE", "REVIEW"],
+        }
+    )
+
+
+def _stats(pins_source: str) -> dict:
+    return {
+        "rows": 2,
+        "facilities": 2,
+        "devices": 1,
+        "bssids": 1,
+        "hotspot_rows": 0,
+        "hotspot_bssids": 0,
+        "device_classes": {"STATIONARY": 1},
+        "pins_source": pins_source,
+    }
+
+
+def test_the_report_records_the_build_id():
+    text = report(_audit(), _audit(), _stats("entity_pins"), _stats("entity_pins"), [], build_id=NEW_BUILD)
+
+    assert f"Build: `{NEW_BUILD}`." in text
+
+
+def test_the_report_of_an_archived_ledger_file_says_it_has_no_build():
+    text = report(_audit(), _audit(), _stats("telemetry"), _stats("telemetry"), [])
+
+    assert "Build: none" in text
+
+
+def test_the_report_names_the_track_3_pins_of_both_versions():
+    text = report(_audit(), _audit(), _stats("telemetry"), _stats("entity_pins"), [], build_id=NEW_BUILD)
+
+    assert "Track 3 pins: baseline telemetry, candidate entity_pins." in text

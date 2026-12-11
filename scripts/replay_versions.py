@@ -7,9 +7,10 @@ Both national audits are saved as Parquet, and a Markdown report is printed
 with flag counts, the Track 1 flag transition matrix, device classes,
 hotspot-tagged BSSIDs, and selected facilities.
 
-A `--build` resolves through the ledger store, and the candidate's Track 3
-reads that build's pins snapshot, so a replay never calls Delta Sharing. The
-report records the build_id. `--ledger` replays an archived ledger file.
+A `--build` resolves through the ledger store, and both versions' Track 3
+reads that build's pins snapshot, so they compare on the same pins and a
+replay never calls Delta Sharing. The report records the build_id.
+`--ledger` replays an archived ledger file.
 
 Usage:
     python scripts/replay_versions.py --build XXX
@@ -142,7 +143,7 @@ def report(
     lines.append(
         f"{cand_stats['rows']:,} rows, {cand_stats['facilities']} facilities, "
         f"{cand_stats['devices']} devices, {cand_stats['bssids']} BSSIDs. "
-        f"Candidate Track 3 pins: {cand_stats['pins_source']}.\n"
+        f"Track 3 pins: baseline {base_stats['pins_source']}, candidate {cand_stats['pins_source']}.\n"
     )
 
     lines.append("## Track 1 flag counts\n")
@@ -224,7 +225,7 @@ def report(
 
 @dataclass(frozen=True)
 class ReplayInputs:
-    """What one replay reads: a ledger, the candidate's Track 3 pins, and the build they came from."""
+    """What one replay reads: a ledger, the Track 3 pins both versions use, and the build they came from."""
 
     ledger: Path
     pins: Optional[Path]
@@ -246,7 +247,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--build",
         type=_parse_build_ref,
         metavar="ISO3[@build_id]",
-        help="Build to replay, LATEST unless a build_id is given. The candidate's Track 3 reads its pins snapshot.",
+        help="Build to replay, LATEST unless a build_id is given. Both versions' Track 3 reads its pins snapshot.",
     )
     source.add_argument("--ledger", help="Archived CSV or Parquet ledger file, pre-enriched.")
     parser.add_argument("--baseline-ref", default=DEFAULT_BASELINE_REF, help="Git ref of the baseline version.")
@@ -304,7 +305,7 @@ def main() -> None:
             check=True,
         )
         try:
-            base_stats = _run_version(worktree, inputs.ledger, out / "baseline_audit.parquet", None)
+            base_stats = _run_version(worktree, inputs.ledger, out / "baseline_audit.parquet", inputs.pins)
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=REPO, check=True)
     cand_stats = _run_version(REPO, inputs.ledger, out / "candidate_audit.parquet", inputs.pins)
