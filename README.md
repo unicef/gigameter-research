@@ -72,7 +72,7 @@ gigameter-build-ledger                  # every country, from one all-country qu
 gigameter-build-ledger --country XXX    # one country, still full history
 ```
 
-`python -m src.utils.ledger_build` runs the same command. Each run writes one immutable build per country, `{ISO3}/{build_id}/` with `ledger.parquet`, `pins.parquet`, and `manifest.json`, and moves the country's `LATEST` only after the build passes its checks. Uncommitted changes in `sql/` or `src/` stop the build unless `--allow-dirty` is passed; a dirty build gets a `-dirty` `build_id` and never becomes `LATEST`. The command exits non-zero and names every country it skipped or failed. The design is in [ADR 0017](docs-site/landing/docs/adr/0017-ledger-build-pipeline.md).
+`python -m src.utils.ledger_build` runs the same command. Each run writes one immutable build per country, `{ISO3}/{build_id}/` with `ledger.parquet`, `pins.parquet`, and `manifest.json`, and moves the country's `LATEST` only after the build passes its checks. Uncommitted changes in `sql/` or `src/` stop the build unless `--allow-dirty` is passed; a dirty build gets a `-dirty` `build_id` and never becomes `LATEST`. The run summary names every country it skipped or failed, with the reason, and the command exits non-zero when any country fails. The design is in [ADR 0017](docs-site/landing/docs/adr/0017-ledger-build-pipeline.md).
 
 ## Quick Start
 
@@ -105,7 +105,7 @@ The dashboard reads each country's `LATEST` build from `GIGAMETER_LEDGER_DIR` as
 
 Ledgers and audit outputs contain facility and device identifiers.
 
-* `data/`, CSV, and Parquet files are gitignored. Keep ledgers and analysis outputs out of the repository. Ledger builds, pins snapshots, and manifests stay on the laptop and the dashboard host.
+* `data/`, CSV, and Parquet files are gitignored. Keep ledgers and analysis outputs out of the repository. Ledger builds stay on the laptop and the dashboard host.
 * Facility locations come only from the Wi-Fi geolocation result (`detected_latitude`, `detected_longitude`). The coarse IP location in `client_info` is never used as a facility position.
 
 ## Development
