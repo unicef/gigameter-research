@@ -9,7 +9,9 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -24,8 +26,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.utils.data_loader import prepare_schools_frame
+from src.utils.ledger_pins import DeltaPinsStore, DeltaUnavailableError, PinsTableMissingError
 from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
 from src.utils.ledger_source import LedgerSource, TrinoSource
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
@@ -82,11 +87,101 @@ def make_build_id(started: datetime, git: GitState) -> str:
     return f"{started:%Y%m%dT%H%M%SZ}-{git.short_sha}"
 
 
+def _utc_text(moment: datetime) -> str:
+    return f"{moment:%Y-%m-%dT%H:%M:%SZ}"
+
+
 def _snapshot_id_column(raw_pins: pd.DataFrame) -> str:
     """Delta's own name for the school ID column."""
     if "giga_id_school" in raw_pins.columns and "school_id_giga" not in raw_pins.columns:
         return "giga_id_school"
     return "school_id_giga"
+
+
+@dataclass(frozen=True)
+class _Pins:
+    """One country's pins, as loaded from Delta and accepted by the pins contract."""
+
+    snapshot: pd.DataFrame
+    govt: pd.DataFrame
+    delta_table_version: Optional[int]
+    pulled_at: str
+
+
+def _load_pins(delta_store: Any, iso3: str, clock: Callable[[], datetime]) -> _Pins:
+    """
+    Load a country's pins between two reads of its Delta table version.
+
+    A version that changes during the load gets one retry. A server that
+    reports no version gives a null version and a warning.
+
+    Raises:
+        DeltaUnavailableError: Delta Sharing is unreachable or refuses the credentials.
+        PinsTableMissingError: The share has no table for `iso3`.
+        LedgerContractError: The version changed during both loads, or the
+            table breaks the pins contract or has duplicate school IDs.
+    """
+    for _attempt in range(2):
+        before = delta_store.table_version(iso3)
+        raw_pins = delta_store.load_table(iso3)
+        after = delta_store.table_version(iso3)
+        if before == after:
+            break
+    else:
+        raise LedgerContractError(
+            f"the Delta table version changed during the pins load twice ({before} to {after})"
+        )
+    if before is None:
+        logger.warning("%s: Delta Sharing reports no table version; recording null", iso3)
+    try:
+        govt = prepare_schools_frame(raw_pins)
+    except ValueError as exc:
+        raise LedgerContractError(f"pins contract: {exc}") from exc
+    id_column = _snapshot_id_column(raw_pins)
+    snapshot = raw_pins[[id_column, *PIN_COLUMNS]].reset_index(drop=True)
+    duplicated = int(snapshot[id_column].duplicated(keep=False).sum())
+    if duplicated:
+        raise LedgerContractError(f"pins.parquet: {duplicated} rows share a {id_column}")
+    return _Pins(
+        snapshot=snapshot,
+        govt=govt,
+        delta_table_version=before,
+        pulled_at=_utc_text(clock()),
+    )
+
+
+def _pin_warnings(snapshot: pd.DataFrame) -> Dict[str, int]:
+    """Counts of snapshot pins outside ±90 / ±180 and at exactly (0, 0)."""
+    latitude = pd.to_numeric(snapshot["latitude"], errors="coerce")
+    longitude = pd.to_numeric(snapshot["longitude"], errors="coerce")
+    return {
+        "out_of_range": int(((latitude.abs() > 90) | (longitude.abs() > 180)).sum()),
+        "zero_zero": int(((latitude == 0) & (longitude == 0)).sum()),
+    }
+
+
+def _pin_gaps(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
+    """
+    Count the schools and rows of `ledger` without a govt pin, and warn.
+
+    Raises:
+        LedgerContractError: No row has a pin; a ledger is never written with all-null pins.
+    """
+    no_pin = ledger["govt_latitude"].isna() | ledger["govt_longitude"].isna()
+    if no_pin.all():
+        raise LedgerContractError("no row has a govt pin; a ledger is never written with all-null pins")
+    gaps = {
+        "schools_without_pin": int(ledger.loc[no_pin, "school_id_giga"].nunique()),
+        "rows_without_pin": int(no_pin.sum()),
+    }
+    if gaps["rows_without_pin"]:
+        logger.warning(
+            "%s: %d schools (%d rows) have no pin and get null govt pins",
+            iso3,
+            gaps["schools_without_pin"],
+            gaps["rows_without_pin"],
+        )
+    return gaps
 
 
 def _version_key(version: Any) -> Optional[Tuple[int, ...]]:
@@ -142,7 +237,7 @@ def _write_build(
     country_dir: Path,
     build_id: str,
     ledger: pa.Table,
-    pins: pd.DataFrame,
+    pins_parquet: bytes,
     manifest: Dict[str, Any],
 ) -> Path:
     """Write the build to a temporary folder, then rename it into place."""
@@ -150,7 +245,7 @@ def _write_build(
     staging = country_dir / f".{build_id}.tmp"
     staging.mkdir()
     pq.write_table(ledger, staging / "ledger.parquet")
-    pins.to_parquet(staging / "pins.parquet", index=False)
+    (staging / "pins.parquet").write_bytes(pins_parquet)
     (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     final = country_dir / build_id
     os.rename(staging, final)
@@ -178,20 +273,27 @@ def build_ledgers(
 
     Args:
         source: Runs the all-country ledger query.
-        delta_store: Delta Sharing client with `load_table(iso3)`.
+        delta_store: Pins source shaped like `DeltaPinsStore`, with
+            `table_version(iso3)` and `load_table(iso3)`.
         ledger_root: Folder holding one `{ISO3}/` folder per country.
-        clock: Returns the build start as a UTC datetime.
+        clock: Returns the current UTC time; its first reading is the build start.
         git: The commit the build runs from.
         country: Build only this ISO3 code from the all-country result.
 
     Returns:
         The shared build_id, the data_as_of cutoff, the build folder of every
         country built, and the reason for every country that failed its
-        checks. A failed country gets no build folder and keeps its LATEST.
+        checks or had no usable pins table. A failed country gets no build
+        folder and keeps its LATEST.
+
+    Raises:
+        DeltaUnavailableError: Delta Sharing is unreachable or refuses the
+            credentials. Every country's pins load before any build is
+            written, so nothing is written and no LATEST moves.
     """
     started = clock().replace(microsecond=0)
     build_id = make_build_id(started, git)
-    data_as_of = f"{started:%Y-%m-%dT%H:%M:%SZ}"
+    data_as_of = _utc_text(started)
     result = source.fetch(
         LEDGER_SQL.read_text(),
         [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"],
@@ -201,30 +303,46 @@ def build_ledgers(
     if country:
         frame = frame[_country_codes(frame) == country.upper()]
 
-    built: Dict[str, Path] = {}
+    countries = {iso3: rows for iso3, rows in frame.groupby(_country_codes(frame), sort=True)}
     failed: Dict[str, str] = {}
-    for iso3, rows in frame.groupby(_country_codes(frame), sort=True):
-        raw_pins = delta_store.load_table(iso3)
-        govt_pins = prepare_schools_frame(raw_pins)
-        pins_snapshot = raw_pins[
-            [_snapshot_id_column(raw_pins), *PIN_COLUMNS]
-        ].reset_index(drop=True)
+    pins: Dict[str, _Pins] = {}
+    for iso3 in countries:
         try:
-            ledger = cast_to_ledger_schema(rows.merge(govt_pins, on="school_id_giga", how="left"))
-            _check_ledger(ledger.to_pandas(), iso3=iso3, data_as_of=pd.Timestamp(started))
+            pins[iso3] = _load_pins(delta_store, iso3, clock)
+        except (PinsTableMissingError, LedgerContractError) as exc:
+            failed[iso3] = str(exc)
+
+    built: Dict[str, Path] = {}
+    for iso3, country_pins in pins.items():
+        try:
+            ledger = cast_to_ledger_schema(
+                countries[iso3].merge(country_pins.govt, on="school_id_giga", how="left")
+            )
+            ledger_frame = ledger.to_pandas()
+            _check_ledger(ledger_frame, iso3=iso3, data_as_of=pd.Timestamp(started))
+            pin_gaps = _pin_gaps(ledger_frame, iso3)
         except LedgerContractError as exc:
             failed[iso3] = str(exc)
             continue
         ledger = ledger.sort_by(SORT_KEY)
+        pins_parquet = country_pins.snapshot.to_parquet(index=False)
         manifest = {
             "manifest_version": MANIFEST_VERSION,
             "build_id": build_id,
             "country_iso3": iso3,
             "data_as_of": data_as_of,
             "min_app_version": MIN_APP_VERSION,
+            "pins": {
+                "delta_table_version": country_pins.delta_table_version,
+                "pulled_at": country_pins.pulled_at,
+                "rows": len(country_pins.snapshot),
+                "sha256": hashlib.sha256(pins_parquet).hexdigest(),
+                "warnings": _pin_warnings(country_pins.snapshot),
+            },
             "ledger": {"rows": ledger.num_rows},
+            "warnings": pin_gaps,
         }
-        built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_snapshot, manifest)
+        built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_parquet, manifest)
 
     for iso3 in built:
         _point_latest(ledger_root / iso3, build_id)
@@ -249,16 +367,6 @@ def read_git_state(repo_root: Path = REPO_ROOT) -> GitState:
         ).stdout.strip()
 
     return GitState(commit=rev_parse(), short_sha=rev_parse("--short"))
-
-
-def _delta_store_from_environ(environ: Mapping[str, str]) -> Any:
-    from gigaspatial.core.io import DeltaSharingDataStore
-
-    return DeltaSharingDataStore(
-        profile_file=environ["API_PROFILE_FILE_PATH"],
-        share_name=environ["API_SHARE_NAME"],
-        schema_name=environ["API_SCHEMA_NAME"],
-    )
 
 
 def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
@@ -300,14 +408,18 @@ def main(
         print("Missing environment variables: " + ", ".join(missing), file=sys.stderr)
         return 2
 
-    summary = build_ledgers(
-        source=TrinoSource.from_environ(environ),
-        delta_store=_delta_store_from_environ(environ),
-        ledger_root=Path(environ["GIGAMETER_LEDGER_DIR"]).expanduser(),
-        clock=lambda: datetime.now(timezone.utc),
-        git=read_git_state(),
-        country=args.country,
-    )
+    try:
+        summary = build_ledgers(
+            source=TrinoSource.from_environ(environ),
+            delta_store=DeltaPinsStore.from_environ(environ),
+            ledger_root=Path(environ["GIGAMETER_LEDGER_DIR"]).expanduser(),
+            clock=lambda: datetime.now(timezone.utc),
+            git=read_git_state(),
+            country=args.country,
+        )
+    except DeltaUnavailableError as exc:
+        print(f"Run failed; nothing was written and no LATEST moved: {exc}", file=sys.stderr)
+        return 1
     print(summary.report())
     return summary.exit_status
 

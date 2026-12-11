@@ -1,5 +1,6 @@
 """Ledger build tests. Offline: fake source, fake Delta store, synthetic rows."""
 
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ import pytest
 from ledger_fixtures import ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
+from src.utils.ledger_pins import DeltaUnavailableError, PinsTableMissingError
 from src.utils.ledger_source import QueryStats, SourceResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -65,12 +67,28 @@ class FakeSource:
 
 
 class FakeDelta:
-    def __init__(self, tables: dict) -> None:
+    """
+    Stands in for `DeltaPinsStore`. `versions` lists, per table, the versions
+    `table_version` reports in turn, repeating the last; `errors` maps a table
+    to the exception every call for it raises.
+    """
+
+    def __init__(self, tables: dict, versions: dict = None, errors: dict = None) -> None:
         self.tables = tables
+        self.versions = {name: list(seq) for name, seq in (versions or {}).items()}
+        self.errors = errors or {}
         self.calls: list = []
+
+    def table_version(self, table_name: str):
+        if table_name in self.errors:
+            raise self.errors[table_name]
+        seq = self.versions.get(table_name, [7])
+        return seq.pop(0) if len(seq) > 1 else seq[0]
 
     def load_table(self, table_name: str) -> pd.DataFrame:
         self.calls.append(table_name)
+        if table_name in self.errors:
+            raise self.errors[table_name]
         return self.tables[table_name].copy()
 
 
@@ -117,13 +135,24 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
     assert pins["school_id_giga"].tolist() == ["school-a1", "school-a2", "school-a3"]
 
     manifest = json.loads((tmp_path / COUNTRY_B / BUILD_ID / "manifest.json").read_text())
+    pins_sha256 = hashlib.sha256(
+        (tmp_path / COUNTRY_B / BUILD_ID / "pins.parquet").read_bytes()
+    ).hexdigest()
     assert manifest == {
         "manifest_version": 1,
         "build_id": BUILD_ID,
         "country_iso3": COUNTRY_B,
         "data_as_of": "2026-12-10T17:15:00Z",
         "min_app_version": "2.0.2",
+        "pins": {
+            "delta_table_version": 7,
+            "pulled_at": "2026-12-10T17:15:00Z",
+            "rows": 1,
+            "sha256": pins_sha256,
+            "warnings": {"out_of_range": 0, "zero_zero": 0},
+        },
         "ledger": {"rows": 2},
+        "warnings": {"schools_without_pin": 0, "rows_without_pin": 0},
     }
 
 
@@ -359,6 +388,212 @@ def test_the_run_report_names_every_failed_country_with_its_reason(tmp_path):
     assert len(failure_lines) == 2
     assert any(COUNTRY_A in line and "measurement_id" in line for line in failure_lines)
     assert any(COUNTRY_B in line and "detected_latitude" in line for line in failure_lines)
+
+
+def _manifest(root: Path, iso3: str, build_id: str = BUILD_ID) -> dict:
+    return json.loads((root / iso3 / build_id / "manifest.json").read_text())
+
+
+def test_a_version_change_during_the_pins_load_is_retried_once(tmp_path):
+    delta = _delta()
+    delta.versions = {COUNTRY_A: [41, 42, 42, 42]}
+
+    summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    assert delta.calls.count(COUNTRY_A) == 2
+    assert _manifest(tmp_path, COUNTRY_A)["pins"]["delta_table_version"] == 42
+
+
+def test_a_version_that_changes_during_both_pins_loads_fails_the_country(tmp_path):
+    _build(tmp_path)
+    delta = _delta()
+    delta.versions = {COUNTRY_A: [41, 42, 43, 44]}
+
+    summary = _build(tmp_path, delta=delta, started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_A]
+    assert "version changed" in summary.failed[COUNTRY_A]
+    assert delta.calls.count(COUNTRY_A) == 2
+    assert summary.exit_status != 0
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+    assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
+
+
+def test_a_server_without_versions_records_null_and_warns(tmp_path, caplog):
+    delta = _delta()
+    delta.versions = {COUNTRY_A: [None]}
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    pins = _manifest(tmp_path, COUNTRY_A)["pins"]
+    assert pins["delta_table_version"] is None
+    assert pins["sha256"] == hashlib.sha256(
+        (tmp_path / COUNTRY_A / BUILD_ID / "pins.parquet").read_bytes()
+    ).hexdigest()
+    assert any(COUNTRY_A in r.message and "version" in r.message for r in caplog.records)
+    assert _manifest(tmp_path, COUNTRY_B)["pins"]["delta_table_version"] == 7
+
+
+def test_unreachable_delta_fails_the_run_before_anything_is_written(tmp_path):
+    _build(tmp_path)
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+    delta = _delta()
+    delta.errors = {COUNTRY_B: DeltaUnavailableError("Delta Sharing is unreachable")}
+
+    with pytest.raises(DeltaUnavailableError):
+        _build(tmp_path, delta=delta, started=LATER)
+
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        _assert_previous_latest_kept(tmp_path, iso3)
+
+
+def test_main_reports_unavailable_delta_and_exits_non_zero(tmp_path, monkeypatch, capsys):
+    import src.utils.ledger_build as ledger_build
+
+    delta = _delta()
+    delta.errors = {COUNTRY_A: DeltaUnavailableError("Delta Sharing refused the credentials")}
+    monkeypatch.setattr(ledger_build.TrinoSource, "from_environ",
+                        classmethod(lambda cls, environ: FakeSource(_ledger_rows())))
+    monkeypatch.setattr(ledger_build.DeltaPinsStore, "from_environ",
+                        classmethod(lambda cls, environ: delta))
+    monkeypatch.setattr(ledger_build, "read_git_state", lambda: GIT)
+    environ = {name: "set" for name in ledger_build.REQUIRED_ENVIRONMENT}
+    environ["GIGAMETER_LEDGER_DIR"] = str(tmp_path)
+
+    status = ledger_build.main([], environ=environ)
+
+    assert status != 0
+    assert "refused the credentials" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_country_without_a_delta_table_is_skipped_and_keeps_its_latest(tmp_path):
+    _build(tmp_path)
+    delta = _delta()
+    delta.errors = {COUNTRY_A: PinsTableMissingError(f"no Delta table {COUNTRY_A}")}
+
+    summary = _build(tmp_path, delta=delta, started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_A]
+    assert summary.exit_status != 0
+    assert any(
+        COUNTRY_A in line and "no Delta table" in line for line in summary.report().splitlines()
+    )
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+    assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
+
+
+PINS_FAILURES = {
+    "duplicate school IDs": (
+        lambda pins: pd.concat([pins, pins.iloc[[0]]], ignore_index=True),
+        "school_id_giga",
+    ),
+    "duplicate school IDs under giga_id_school": (
+        lambda pins: pd.concat([pins, pins.iloc[[0]]], ignore_index=True).rename(
+            columns={"school_id_giga": "giga_id_school"}
+        ),
+        "giga_id_school",
+    ),
+    "no school ID column": (lambda pins: pins.drop(columns=["school_id_giga"]), "school_id_giga"),
+    "no latitude column": (lambda pins: pins.drop(columns=["latitude"]), "latitude"),
+    "no longitude column": (lambda pins: pins.drop(columns=["longitude"]), "longitude"),
+}
+
+
+@pytest.mark.parametrize(("change", "reason"), PINS_FAILURES.values(), ids=PINS_FAILURES.keys())
+def test_a_pins_table_breaking_the_pins_contract_fails_the_country(tmp_path, change, reason):
+    _build(tmp_path)
+    delta = _delta()
+    delta.tables[COUNTRY_A] = change(delta.tables[COUNTRY_A])
+
+    summary = _build(tmp_path, delta=delta, started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_A]
+    assert reason in summary.failed[COUNTRY_A]
+    assert summary.exit_status != 0
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+    assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
+
+
+def test_a_snapshot_under_giga_id_school_keeps_delta_names(tmp_path):
+    delta = _delta()
+    delta.tables[COUNTRY_A] = delta.tables[COUNTRY_A].rename(
+        columns={"school_id_giga": "giga_id_school"}
+    )
+
+    summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    pins = pd.read_parquet(tmp_path / COUNTRY_A / BUILD_ID / "pins.parquet")
+    assert pins.columns.tolist() == ["giga_id_school", "latitude", "longitude"]
+    ledger = pd.read_parquet(tmp_path / COUNTRY_A / BUILD_ID / "ledger.parquet")
+    assert ledger["govt_latitude"].notna().all()
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [_pins(), _pins(("school-a9", 10.009, 20.009)), _pins(("school-a1", None, None))],
+    ids=["empty table", "no ledger school in the table", "null pins only"],
+)
+def test_a_ledger_whose_pins_would_all_be_null_is_never_written(tmp_path, pins):
+    _build(tmp_path)
+    delta = _delta()
+    delta.tables[COUNTRY_A] = pins.reindex(
+        columns=["school_id_giga", "latitude", "longitude", "school_name"]
+    )
+
+    summary = _build(tmp_path, delta=delta, started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_A]
+    assert "all-null pins" in summary.failed[COUNTRY_A]
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+
+
+def test_schools_without_a_pin_get_null_govt_pins_and_are_counted(tmp_path, caplog):
+    delta = _delta()
+    delta.tables[COUNTRY_A] = _pins(("school-a1", 10.001, 20.001), ("school-a3", 10.003, 20.003))
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    ledger = pd.read_parquet(tmp_path / COUNTRY_A / BUILD_ID / "ledger.parquet")
+    no_pin = ledger[ledger["school_id_giga"] == "school-a2"]
+    assert len(no_pin) == 1
+    assert no_pin["govt_latitude"].isna().all() and no_pin["govt_longitude"].isna().all()
+    assert _manifest(tmp_path, COUNTRY_A)["warnings"] == {
+        "schools_without_pin": 1,
+        "rows_without_pin": 1,
+    }
+    assert any(COUNTRY_A in r.message and "no pin" in r.message for r in caplog.records)
+    assert _manifest(tmp_path, COUNTRY_B)["warnings"] == {
+        "schools_without_pin": 0,
+        "rows_without_pin": 0,
+    }
+
+
+def test_out_of_range_and_zero_zero_pins_are_counted_as_pin_warnings(tmp_path):
+    delta = _delta()
+    delta.tables[COUNTRY_A] = _pins(
+        ("school-a1", 10.001, 20.001),
+        ("school-a2", 10.002, 20.002),
+        ("school-a4", 90.5, 20.0),
+        ("school-a5", 10.0, -180.5),
+        ("school-a6", 0.0, 0.0),
+        ("school-a7", 0.0, 20.0),
+        ("school-a8", 90.0, -180.0),
+    )
+
+    summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    pins = _manifest(tmp_path, COUNTRY_A)["pins"]
+    assert pins["rows"] == 7
+    assert pins["warnings"] == {"out_of_range": 2, "zero_zero": 1}
 
 
 def test_a_clean_run_has_no_failures_and_exits_zero(tmp_path):

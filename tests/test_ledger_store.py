@@ -99,6 +99,9 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
             return SourceResult(frame=rows.copy(), stats=QueryStats("query-1", 1.0, 0.5))
 
     class Delta:
+        def table_version(self, iso3):
+            return 7
+
         def load_table(self, iso3):
             return pins[iso3].copy()
 
