@@ -1,34 +1,26 @@
 """Replay script argument tests. Offline: temporary ledger roots, synthetic countries, injected environment."""
 
-import json
 from pathlib import Path
 
-import pandas as pd
 import pytest
+from ledger_fixtures import fake_build
 
 from scripts.replay_versions import parse_args, resolve_inputs
 from src.utils.ledger_store import LedgerNotFoundError
 
 COUNTRY_A = "QQA"
+COUNTRY_B = "QQB"
 OLD_BUILD = "20261201T090000Z-abc1234"
 NEW_BUILD = "20261210T171500Z-def5678"
 
 
-def _fake_build(root: Path, iso3: str, build_id: str) -> Path:
-    build_dir = root / iso3 / build_id
-    build_dir.mkdir(parents=True)
-    pd.DataFrame({"measurement_id": [1]}).to_parquet(build_dir / "ledger.parquet")
-    pd.DataFrame({"school_id_giga": ["school-1"], "latitude": [10.0], "longitude": [20.0]}).to_parquet(
-        build_dir / "pins.parquet"
-    )
-    (build_dir / "manifest.json").write_text(json.dumps({"build_id": build_id, "country_iso3": iso3}))
-    return build_dir
-
-
 def _ledger_root(tmp_path: Path) -> dict:
-    _fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
-    _fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
+    """QQA with an old build and a newer LATEST; QQB with LATEST at the old build_id."""
+    fake_build(tmp_path, COUNTRY_A, OLD_BUILD)
+    fake_build(tmp_path, COUNTRY_A, NEW_BUILD)
     (tmp_path / COUNTRY_A / "LATEST").write_text(NEW_BUILD + "\n")
+    fake_build(tmp_path, COUNTRY_B, OLD_BUILD)
+    (tmp_path / COUNTRY_B / "LATEST").write_text(OLD_BUILD + "\n")
     return {"GIGAMETER_LEDGER_DIR": str(tmp_path)}
 
 
@@ -52,6 +44,17 @@ def test_a_build_id_resolves_to_that_exact_build_instead_of_latest(tmp_path):
     assert inputs.ledger == build_dir / "ledger.parquet"
     assert inputs.pins == build_dir / "pins.parquet"
     assert inputs.build_id == OLD_BUILD
+
+
+def test_a_relative_ledger_root_resolves_to_absolute_paths_for_workers_in_other_trees(tmp_path, monkeypatch):
+    _ledger_root(tmp_path / "ledgers")
+    monkeypatch.chdir(tmp_path)
+
+    inputs = resolve_inputs(parse_args(["--build", COUNTRY_A]), environ={"GIGAMETER_LEDGER_DIR": "ledgers"})
+
+    build_dir = tmp_path.resolve() / "ledgers" / COUNTRY_A / NEW_BUILD
+    assert inputs.ledger == build_dir / "ledger.parquet"
+    assert inputs.pins == build_dir / "pins.parquet"
 
 
 def test_an_unknown_build_id_names_it_and_the_ledger_root(tmp_path):

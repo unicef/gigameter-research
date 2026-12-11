@@ -231,7 +231,7 @@ class ReplayInputs:
     build_id: Optional[str]
 
 
-def _build_ref(value: str) -> Tuple[str, Optional[str]]:
+def _parse_build_ref(value: str) -> Tuple[str, Optional[str]]:
     """`ISO3` or `ISO3@build_id`."""
     iso3, at, build_id = value.partition("@")
     if not iso3 or (at and not build_id):
@@ -244,7 +244,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument(
         "--build",
-        type=_build_ref,
+        type=_parse_build_ref,
         metavar="ISO3[@build_id]",
         help="Build to replay, LATEST unless a build_id is given. The candidate's Track 3 reads its pins snapshot.",
     )
@@ -275,7 +275,7 @@ def resolve_inputs(args: argparse.Namespace, *, environ: Optional[Mapping[str, s
 
     iso3, build_id = args.build
     build = resolve_ledger(iso3, build_id, environ=environ)
-    return ReplayInputs(ledger=build.ledger_path, pins=build.pins_path, build_id=build.build_id)
+    return ReplayInputs(ledger=build.ledger_path.resolve(), pins=build.pins_path.resolve(), build_id=build.build_id)
 
 
 def main() -> None:

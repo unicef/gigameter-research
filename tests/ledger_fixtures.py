@@ -1,11 +1,28 @@
 """
-Synthetic rows shaped like the all-country ledger and coverage queries' results.
+Synthetic rows shaped like the all-country ledger and coverage queries' results,
+and minimal build folders for code that only resolves builds.
 
 Country codes (`QQA`, `QQB`), identifiers, network names, and MAC addresses
 are invented. Coordinates sit on an arbitrary synthetic grid.
 """
 
+import json
+from pathlib import Path
+
 import pandas as pd
+
+
+def fake_build(root: Path, iso3: str, build_id: str) -> Path:
+    """A one-row build folder under `root`, without LATEST; returns the folder."""
+    build_dir = root / iso3 / build_id
+    build_dir.mkdir(parents=True)
+    pd.DataFrame({"measurement_id": [1]}).to_parquet(build_dir / "ledger.parquet")
+    pd.DataFrame({"school_id_giga": ["school-1"], "latitude": [10.0], "longitude": [20.0]}).to_parquet(
+        build_dir / "pins.parquet"
+    )
+    manifest = {"build_id": build_id, "country_iso3": iso3}
+    (build_dir / "manifest.json").write_text(json.dumps(manifest))
+    return build_dir
 
 
 def ledger_row(measurement_id: int, iso3: str, school: str, created: str, /, **overrides) -> dict:
