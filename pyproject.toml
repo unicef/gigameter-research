@@ -22,7 +22,11 @@ dependencies = [
     "python-dotenv>=1.2",
 ]
 
+[project.scripts]
+gigameter-build-ledger = "src.utils.ledger_build:main"
+
 [project.optional-dependencies]
+build = ["trino>=0.335"]
 dashboard = ["streamlit>=1.61"]
 docs = [
     "mkdocs>=1.6",
