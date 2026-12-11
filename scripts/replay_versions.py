@@ -7,9 +7,14 @@ Both national audits are saved as Parquet, and a Markdown report is printed
 with flag counts, the Track 1 flag transition matrix, device classes,
 hotspot-tagged BSSIDs, and selected facilities.
 
+A `--build` resolves through the ledger store, and the candidate's Track 3
+reads that build's pins snapshot, so a replay never calls Delta Sharing. The
+report records the build_id. `--ledger` replays an archived ledger file.
+
 Usage:
-    python scripts/replay_versions.py --ledger data/spatial_confidence_ledger/XXX/XXX_ledger.csv
-    python scripts/replay_versions.py --ledger ... --country XXX --cases ID1,ID2
+    python scripts/replay_versions.py --build XXX
+    python scripts/replay_versions.py --build XXX@<build_id> --cases ID1,ID2
+    python scripts/replay_versions.py --ledger /path/to/archived_ledger.csv
 
 Outputs go to `--out` (default `/tmp/gigameter-replay`), never into the
 repository, because they contain facility and device identifiers.
@@ -20,11 +25,12 @@ import json
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping, Optional, Sequence, Tuple
 
 REPO = Path(__file__).resolve().parents[1]
-# The v0.2.0 tag predates the canonical loader; this is the last v0.2 commit.
-DEFAULT_BASELINE_REF = "66d9596"
+DEFAULT_BASELINE_REF = "v0.3.2"
 
 AUDIT_COLUMNS = (
     "school_id_giga",
@@ -46,7 +52,7 @@ AUDIT_COLUMNS = (
 # ----------------------------------------------------------------------
 # Worker: runs inside one source tree
 # ----------------------------------------------------------------------
-def run_worker(root: str, ledger: str, out: str, country: str) -> None:
+def run_worker(root: str, ledger: str, out: str, pins: str) -> None:
     import warnings
 
     warnings.filterwarnings("ignore")
@@ -58,8 +64,8 @@ def run_worker(root: str, ledger: str, out: str, country: str) -> None:
 
     df = TelemetryLoader().load(file_path=ledger)
     kwargs = {"telemetry_df": df}
-    if country:
-        kwargs.update(country_iso3=country, load_entity_pins=True)
+    if pins:
+        kwargs["entity_pins"] = pd.read_parquet(pins)
     validator = FacilityValidator(**kwargs)
     audit = validator.run_national_facility_audit().copy()
     for column in AUDIT_COLUMNS:
@@ -93,7 +99,7 @@ def run_worker(root: str, ledger: str, out: str, country: str) -> None:
 # ----------------------------------------------------------------------
 # Driver
 # ----------------------------------------------------------------------
-def _run_version(root: Path, ledger: Path, out: Path, country: str) -> dict:
+def _run_version(root: Path, ledger: Path, out: Path, pins: Optional[Path]) -> dict:
     cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -101,7 +107,7 @@ def _run_version(root: Path, ledger: Path, out: Path, country: str) -> dict:
         "--root", str(root),
         "--ledger", str(ledger),
         "--audit-out", str(out),
-        "--country", country or "",
+        "--pins", str(pins or ""),
     ]
     subprocess.run(cmd, cwd=root, check=True)
     return json.loads(out.with_suffix(".json").read_text())
@@ -117,11 +123,22 @@ def _md_table(frame) -> str:
     return "\n".join([header, rule, *rows])
 
 
-def report(base, cand, base_stats: dict, cand_stats: dict, cases: list, base_dev=None, cand_dev=None) -> str:
+def report(
+    base,
+    cand,
+    base_stats: dict,
+    cand_stats: dict,
+    cases: list,
+    base_dev=None,
+    cand_dev=None,
+    *,
+    build_id: Optional[str] = None,
+) -> str:
     import pandas as pd
 
     lines = []
     lines.append("## Ledger\n")
+    lines.append(f"Build: `{build_id}`.\n" if build_id else "Build: none; an archived ledger file.\n")
     lines.append(
         f"{cand_stats['rows']:,} rows, {cand_stats['facilities']} facilities, "
         f"{cand_stats['devices']} devices, {cand_stats['bssids']} BSSIDs. "
@@ -205,25 +222,78 @@ def report(base, cand, base_stats: dict, cand_stats: dict, cases: list, base_dev
     return "\n".join(lines)
 
 
-def main() -> None:
+@dataclass(frozen=True)
+class ReplayInputs:
+    """What one replay reads: a ledger, the candidate's Track 3 pins, and the build they came from."""
+
+    ledger: Path
+    pins: Optional[Path]
+    build_id: Optional[str]
+
+
+def _build_ref(value: str) -> Tuple[str, Optional[str]]:
+    """`ISO3` or `ISO3@build_id`."""
+    iso3, at, build_id = value.partition("@")
+    if not iso3 or (at and not build_id):
+        raise argparse.ArgumentTypeError(f"expected ISO3 or ISO3@build_id, got {value!r}")
+    return iso3, build_id or None
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--ledger", required=True, help="CSV or Parquet ledger, pre-enriched.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--build",
+        type=_build_ref,
+        metavar="ISO3[@build_id]",
+        help="Build to replay, LATEST unless a build_id is given. The candidate's Track 3 reads its pins snapshot.",
+    )
+    source.add_argument("--ledger", help="Archived CSV or Parquet ledger file, pre-enriched.")
     parser.add_argument("--baseline-ref", default=DEFAULT_BASELINE_REF, help="Git ref of the baseline version.")
-    parser.add_argument("--country", default="", help="ISO3; loads Delta Sharing pins for the candidate's Track 3.")
     parser.add_argument("--cases", default="", help="Comma-separated facility IDs to list in detail.")
     parser.add_argument("--out", default="/tmp/gigameter-replay", help="Output directory.")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--root", help=argparse.SUPPRESS)
     parser.add_argument("--audit-out", help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    parser.add_argument("--pins", default="", help=argparse.SUPPRESS)
+    return parser.parse_args(argv)
+
+
+def resolve_inputs(args: argparse.Namespace, *, environ: Optional[Mapping[str, str]] = None) -> ReplayInputs:
+    """
+    The ledger and pins a replay reads.
+
+    A `--build` resolves through the ledger store to that build's ledger and
+    pins snapshot. A `--ledger` file has no pins snapshot or build_id.
+
+    Raises:
+        LedgerNotFoundError: The build does not resolve.
+    """
+    if args.ledger:
+        return ReplayInputs(ledger=Path(args.ledger).resolve(), pins=None, build_id=None)
+    from src.utils.ledger_store import resolve_ledger
+
+    iso3, build_id = args.build
+    build = resolve_ledger(iso3, build_id, environ=environ)
+    return ReplayInputs(ledger=build.ledger_path, pins=build.pins_path, build_id=build.build_id)
+
+
+def main() -> None:
+    args = parse_args()
 
     if args.worker:
-        run_worker(args.root, args.ledger, args.audit_out, args.country)
+        run_worker(args.root, args.ledger, args.audit_out, args.pins)
         return
 
     import pandas as pd
 
-    ledger = Path(args.ledger).resolve()
+    sys.path.insert(0, str(REPO))
+    from src.utils.ledger_store import LedgerNotFoundError
+
+    try:
+        inputs = resolve_inputs(args)
+    except LedgerNotFoundError as error:
+        sys.exit(f"replay_versions: {error}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="gigameter-baseline-") as tmp:
@@ -234,10 +304,10 @@ def main() -> None:
             check=True,
         )
         try:
-            base_stats = _run_version(worktree, ledger, out / "baseline_audit.parquet", "")
+            base_stats = _run_version(worktree, inputs.ledger, out / "baseline_audit.parquet", None)
         finally:
             subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=REPO, check=True)
-    cand_stats = _run_version(REPO, ledger, out / "candidate_audit.parquet", args.country)
+    cand_stats = _run_version(REPO, inputs.ledger, out / "candidate_audit.parquet", inputs.pins)
 
     text = report(
         pd.read_parquet(out / "baseline_audit.parquet"),
@@ -247,6 +317,7 @@ def main() -> None:
         [c for c in args.cases.split(",") if c],
         pd.read_parquet(out / "baseline_audit_devices.parquet"),
         pd.read_parquet(out / "candidate_audit_devices.parquet"),
+        build_id=inputs.build_id,
     )
     (out / "report.md").write_text(text)
     print(text)
