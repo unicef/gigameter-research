@@ -1,7 +1,7 @@
 """
 Module: src/utils/ledger_pins.py
 Purpose: The Delta store the ledger build reads official pins through. It
-         adds the Delta table version to the gigaspatial store and sorts
+         adds the Delta table version to the gigaspatial store and classifies
          Delta failures into ones that stop the run and ones that skip a
          country.
 
@@ -12,10 +12,12 @@ Usage:
 """
 
 from contextlib import contextmanager
-from typing import Any, Callable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional, Protocol
 
 import pandas as pd
-from requests.exceptions import ConnectionError, HTTPError, Timeout
+import requests
+
+VERSION_UNSUPPORTED_STATUSES = (404, 405, 501)
 
 
 class DeltaUnavailableError(RuntimeError):
@@ -26,13 +28,30 @@ class PinsTableMissingError(LookupError):
     """The share has no table for this country; the country is skipped."""
 
 
-def _sorted_delta_error(exc: Exception, table_name: str) -> Optional[Exception]:
-    """The build's error for a Delta failure, or None when it is not a Delta failure."""
-    if isinstance(exc, (ConnectionError, Timeout)):
-        return DeltaUnavailableError(f"Delta Sharing is unreachable: {exc}")
-    if not isinstance(exc, HTTPError):
+class PinsStore(Protocol):
+    """Reads one country's pins table and its Delta table version for a build."""
+
+    def table_version(self, table_name: str) -> Optional[int]:
+        ...
+
+    def load_table(self, table_name: str) -> pd.DataFrame:
+        ...
+
+
+def _http_status(exc: Exception) -> Optional[int]:
+    """The HTTP status of a `requests` error, or None for any other error."""
+    if not isinstance(exc, requests.HTTPError):
         return None
-    status = getattr(exc.response, "status_code", None)
+    return getattr(exc.response, "status_code", None)
+
+
+def _classify_delta_error(exc: Exception, table_name: str) -> Optional[Exception]:
+    """The build's error for a Delta failure, or None when it is not a Delta failure."""
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
+        return DeltaUnavailableError(f"Delta Sharing is unreachable: {exc}")
+    if not isinstance(exc, requests.HTTPError):
+        return None
+    status = _http_status(exc)
     if status == 404:
         return PinsTableMissingError(f"no Delta table {table_name}")
     if status in (401, 403):
@@ -41,15 +60,15 @@ def _sorted_delta_error(exc: Exception, table_name: str) -> Optional[Exception]:
 
 
 @contextmanager
-def _sorted_delta_failures(table_name: str) -> Iterator[None]:
+def _classified_delta_failures(table_name: str) -> Iterator[None]:
     """Re-raise Delta failures as `DeltaUnavailableError` or `PinsTableMissingError`."""
     try:
         yield
     except Exception as exc:
-        sorted_error = _sorted_delta_error(exc, table_name)
-        if sorted_error is None:
+        classified = _classify_delta_error(exc, table_name)
+        if classified is None:
             raise
-        raise sorted_error from exc
+        raise classified from exc
 
 
 class DeltaPinsStore:
@@ -95,6 +114,7 @@ class DeltaPinsStore:
         )
 
     def _table_url(self, table_name: str) -> str:
+        """The `<profile>#<share>.<schema>.<table>` URL gigaspatial loads the table from."""
         config = self._store.config
         return f"{config.profile_file}#{config.share_name}.{config.schema_name}.{table_name}"
 
@@ -102,20 +122,25 @@ class DeltaPinsStore:
         """
         The table's current Delta version, or None when the server reports none.
 
-        `delta_sharing` raises a plain `LookupError` when the server sends no
-        version header.
+        A server reports none when it sends no version header (`delta_sharing`
+        raises a plain `LookupError`) or does not serve the version endpoint
+        (HTTP 404, 405, or 501). A 404 may also mean the table is missing;
+        `load_table` tells the two apart.
 
         Raises:
             DeltaUnavailableError: Delta Sharing is unreachable or refuses the credentials.
-            PinsTableMissingError: The share has no such table.
         """
-        with _sorted_delta_failures(table_name):
+        with _classified_delta_failures(table_name):
             try:
                 return int(self._get_table_version(self._table_url(table_name)))
             except (KeyError, IndexError):
                 raise
             except LookupError:
                 return None
+            except requests.HTTPError as exc:
+                if _http_status(exc) in VERSION_UNSUPPORTED_STATUSES:
+                    return None
+                raise
 
     def load_table(self, table_name: str) -> pd.DataFrame:
         """
@@ -125,5 +150,5 @@ class DeltaPinsStore:
             DeltaUnavailableError: Delta Sharing is unreachable or refuses the credentials.
             PinsTableMissingError: The share has no such table.
         """
-        with _sorted_delta_failures(table_name):
+        with _classified_delta_failures(table_name):
             return self._store.load_table(table_name, use_cache=False)

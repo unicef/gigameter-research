@@ -48,13 +48,20 @@ def test_table_version_asks_for_the_country_table_in_the_configured_share():
     assert urls == ["/profiles/synthetic.share#share.schools.QQA"]
 
 
-def test_a_server_without_a_version_header_reports_no_version():
-    store = DeltaPinsStore(
-        FakeGigaspatialStore(),
-        get_table_version=_raises(LookupError("Missing delta-table-version header")),
-    )
+NO_VERSION = {
+    "no version header": LookupError("Missing delta-table-version header"),
+    "version endpoint not found": _http_error(404),
+    "version endpoint not allowed": _http_error(405),
+    "version endpoint not implemented": _http_error(501),
+}
+
+
+@pytest.mark.parametrize("error", NO_VERSION.values(), ids=NO_VERSION.keys())
+def test_a_server_that_reports_no_version_gives_none(error):
+    store = DeltaPinsStore(FakeGigaspatialStore(), get_table_version=_raises(error))
 
     assert store.table_version(COUNTRY_A) is None
+    pd.testing.assert_frame_equal(store.load_table(COUNTRY_A), PINS)
 
 
 def test_load_table_returns_the_table_as_delta_holds_it():
@@ -83,18 +90,14 @@ def test_unreachable_or_refused_delta_is_a_run_failure(error):
         load_store.load_table(COUNTRY_A)
 
 
-def test_a_missing_table_is_a_country_failure():
-    version_store = DeltaPinsStore(
-        FakeGigaspatialStore(), get_table_version=_raises(_http_error(404))
-    )
-    load_store = DeltaPinsStore(
-        FakeGigaspatialStore(_http_error(404)), get_table_version=lambda url: 1
+def test_a_missing_table_is_a_country_failure_on_load():
+    store = DeltaPinsStore(
+        FakeGigaspatialStore(_http_error(404)), get_table_version=_raises(_http_error(404))
     )
 
+    assert store.table_version(COUNTRY_A) is None
     with pytest.raises(PinsTableMissingError, match=COUNTRY_A):
-        version_store.table_version(COUNTRY_A)
-    with pytest.raises(PinsTableMissingError, match=COUNTRY_A):
-        load_store.load_table(COUNTRY_A)
+        store.load_table(COUNTRY_A)
 
 
 def test_other_errors_pass_through_unchanged():

@@ -519,6 +519,19 @@ def test_a_pins_table_breaking_the_pins_contract_fails_the_country(tmp_path, cha
     assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
 
 
+def test_schools_without_an_id_in_the_pins_table_are_not_duplicates(tmp_path):
+    delta = _delta()
+    delta.tables[COUNTRY_A] = pd.concat(
+        [delta.tables[COUNTRY_A], _pins((None, 10.1, 20.1), (None, 10.2, 20.2))],
+        ignore_index=True,
+    )
+
+    summary = _build(tmp_path, delta=delta)
+
+    assert summary.failed == {}
+    assert _manifest(tmp_path, COUNTRY_A)["pins"]["rows"] == 5
+
+
 def test_a_snapshot_under_giga_id_school_keeps_delta_names(tmp_path):
     delta = _delta()
     delta.tables[COUNTRY_A] = delta.tables[COUNTRY_A].rename(

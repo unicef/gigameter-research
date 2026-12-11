@@ -26,7 +26,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.utils.data_loader import prepare_schools_frame
-from src.utils.ledger_pins import DeltaPinsStore, DeltaUnavailableError, PinsTableMissingError
+from src.utils.ledger_pins import (
+    DeltaPinsStore,
+    DeltaUnavailableError,
+    PinsStore,
+    PinsTableMissingError,
+)
 from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
 from src.utils.ledger_source import LedgerSource, TrinoSource
 
@@ -88,6 +93,7 @@ def make_build_id(started: datetime, git: GitState) -> str:
 
 
 def _utc_text(moment: datetime) -> str:
+    """A UTC datetime as the manifest writes it, to the second with a `Z`."""
     return f"{moment:%Y-%m-%dT%H:%M:%SZ}"
 
 
@@ -108,7 +114,7 @@ class _Pins:
     pulled_at: str
 
 
-def _load_pins(delta_store: Any, iso3: str, clock: Callable[[], datetime]) -> _Pins:
+def _load_pins(delta_store: PinsStore, iso3: str, clock: Callable[[], datetime]) -> _Pins:
     """
     Load a country's pins between two reads of its Delta table version.
 
@@ -139,7 +145,7 @@ def _load_pins(delta_store: Any, iso3: str, clock: Callable[[], datetime]) -> _P
         raise LedgerContractError(f"pins contract: {exc}") from exc
     id_column = _snapshot_id_column(raw_pins)
     snapshot = raw_pins[[id_column, *PIN_COLUMNS]].reset_index(drop=True)
-    duplicated = int(snapshot[id_column].duplicated(keep=False).sum())
+    duplicated = int(snapshot[id_column].dropna().duplicated(keep=False).sum())
     if duplicated:
         raise LedgerContractError(f"pins.parquet: {duplicated} rows share a {id_column}")
     return _Pins(
@@ -160,16 +166,14 @@ def _pin_warnings(snapshot: pd.DataFrame) -> Dict[str, int]:
     }
 
 
-def _pin_gaps(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
-    """
-    Count the schools and rows of `ledger` without a govt pin, and warn.
+def _rows_without_pin(ledger: pd.DataFrame) -> pd.Series:
+    """Whether each ledger row lacks a govt latitude or longitude."""
+    return ledger["govt_latitude"].isna() | ledger["govt_longitude"].isna()
 
-    Raises:
-        LedgerContractError: No row has a pin; a ledger is never written with all-null pins.
-    """
-    no_pin = ledger["govt_latitude"].isna() | ledger["govt_longitude"].isna()
-    if no_pin.all():
-        raise LedgerContractError("no row has a govt pin; a ledger is never written with all-null pins")
+
+def _count_pin_gaps(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
+    """Count the schools and rows of `ledger` without a govt pin, and warn when any."""
+    no_pin = _rows_without_pin(ledger)
     gaps = {
         "schools_without_pin": int(ledger.loc[no_pin, "school_id_giga"].nunique()),
         "rows_without_pin": int(no_pin.sum()),
@@ -231,6 +235,10 @@ def _check_ledger(ledger: pd.DataFrame, *, iso3: str, data_as_of: pd.Timestamp) 
     foreign = int((ledger["iso3_code"] != iso3).sum())
     if foreign:
         raise LedgerContractError(f"{foreign} rows have an iso3_code other than {iso3}")
+    if _rows_without_pin(ledger).all():
+        raise LedgerContractError(
+            "no row has a govt pin; a ledger is never written with all-null pins"
+        )
 
 
 def _write_build(
@@ -262,7 +270,7 @@ def _point_latest(country_dir: Path, build_id: str) -> None:
 def build_ledgers(
     *,
     source: LedgerSource,
-    delta_store: Any,
+    delta_store: PinsStore,
     ledger_root: Path,
     clock: Callable[[], datetime],
     git: GitState,
@@ -273,8 +281,7 @@ def build_ledgers(
 
     Args:
         source: Runs the all-country ledger query.
-        delta_store: Pins source shaped like `DeltaPinsStore`, with
-            `table_version(iso3)` and `load_table(iso3)`.
+        delta_store: Reads each country's pins and Delta table version.
         ledger_root: Folder holding one `{ISO3}/` folder per country.
         clock: Returns the current UTC time; its first reading is the build start.
         git: The commit the build runs from.
@@ -320,10 +327,10 @@ def build_ledgers(
             )
             ledger_frame = ledger.to_pandas()
             _check_ledger(ledger_frame, iso3=iso3, data_as_of=pd.Timestamp(started))
-            pin_gaps = _pin_gaps(ledger_frame, iso3)
         except LedgerContractError as exc:
             failed[iso3] = str(exc)
             continue
+        pin_gaps = _count_pin_gaps(ledger_frame, iso3)
         ledger = ledger.sort_by(SORT_KEY)
         pins_parquet = country_pins.snapshot.to_parquet(index=False)
         manifest = {
