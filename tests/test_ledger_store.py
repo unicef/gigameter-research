@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from ledger_fixtures import ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
 from src.utils.ledger_source import QueryStats, SourceResult
@@ -83,12 +84,10 @@ def test_a_newer_modification_time_never_overrides_latest(tmp_path):
 
 def test_resolves_what_the_ledger_build_writes(tmp_path):
     rows = pd.DataFrame(
-        {
-            "measurement_id": [1, 2],
-            "iso3_code": [COUNTRY_A, COUNTRY_B],
-            "school_id_giga": ["school-a1", "school-b1"],
-            "created_timestamp": pd.to_datetime(["2026-11-01T08:00", "2026-11-02T08:00"], utc=True),
-        }
+        [
+            ledger_row(1, COUNTRY_A, "school-a1", "2026-11-01T08:00"),
+            ledger_row(2, COUNTRY_B, "school-b1", "2026-11-02T08:00"),
+        ]
     )
     pins = {
         COUNTRY_A: pd.DataFrame({"school_id_giga": ["school-a1"], "latitude": [10.0], "longitude": [20.0]}),

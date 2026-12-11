@@ -11,21 +11,26 @@ Usage:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from src.utils.data_loader import prepare_schools_frame
+from src.utils.ledger_schema import LedgerContractError, cast_to_ledger_schema
 from src.utils.ledger_source import LedgerSource, TrinoSource
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
 MIN_APP_VERSION = "2.0.2"
+VERSION_PREFIX = re.compile(r"^[0-9]+(\.[0-9]+)*")
 MANIFEST_VERSION = 1
 SORT_KEY = "created_timestamp"
 PIN_COLUMNS = ("latitude", "longitude")
@@ -55,6 +60,21 @@ class RunSummary:
     build_id: str
     data_as_of: str
     built: Dict[str, Path]
+    failed: Dict[str, str]
+
+    @property
+    def exit_status(self) -> int:
+        """1 when any country failed its checks, else 0."""
+        return 1 if self.failed else 0
+
+    def report(self) -> str:
+        """The run summary as printed by the command, one line per country."""
+        lines = [f"build_id {self.build_id}, data_as_of {self.data_as_of}"]
+        lines += [f"{iso3}: {path}" for iso3, path in self.built.items()]
+        lines += [f"{iso3} failed: {reason}" for iso3, reason in self.failed.items()]
+        if not self.built:
+            lines.append("No country was built.")
+        return "\n".join(lines)
 
 
 def make_build_id(started: datetime, git: GitState) -> str:
@@ -69,10 +89,59 @@ def _snapshot_id_column(raw_pins: pd.DataFrame) -> str:
     return "school_id_giga"
 
 
+def _version_key(version: Any) -> Optional[Tuple[int, ...]]:
+    """The integer array the SQL compares app versions by, or None if unparseable."""
+    match = VERSION_PREFIX.match(version) if isinstance(version, str) else None
+    return tuple(int(part) for part in match.group(0).split(".")) if match else None
+
+
+def _country_codes(frame: pd.DataFrame) -> pd.Series:
+    """The country folder each row belongs to."""
+    return frame["iso3_code"].str.strip().str.upper()
+
+
+def _check_ledger(ledger: pd.DataFrame, *, iso3: str, data_as_of: pd.Timestamp) -> None:
+    """
+    Raise `LedgerContractError` naming the first ledger check `ledger` fails.
+
+    Args:
+        ledger: One country's rows, already cast to the declared schema.
+        iso3: The country folder the rows are built into.
+        data_as_of: The build's cutoff; every row must be written before it.
+    """
+    duplicated = int(ledger["measurement_id"].duplicated(keep=False).sum())
+    if duplicated:
+        raise LedgerContractError(f"{duplicated} rows share a measurement_id")
+    for column, limit in (("detected_latitude", 90), ("detected_longitude", 180)):
+        nulls = int(ledger[column].isna().sum())
+        if nulls:
+            raise LedgerContractError(f"{nulls} rows have a null {column}")
+        outside = int((ledger[column].abs() > limit).sum())
+        if outside:
+            raise LedgerContractError(f"{outside} rows have a {column} outside ±{limit}")
+    min_version = _version_key(MIN_APP_VERSION)
+    versions = [_version_key(version) for version in ledger["app_version"]]
+    too_old = sum(version is None or version < min_version for version in versions)
+    if too_old:
+        raise LedgerContractError(
+            f"{too_old} rows have an app_version below {MIN_APP_VERSION} or not parseable"
+        )
+    created = ledger["created_timestamp"]
+    nulls = int(created.isna().sum())
+    if nulls:
+        raise LedgerContractError(f"{nulls} rows have a null created_timestamp")
+    late = int((created >= data_as_of).sum())
+    if late:
+        raise LedgerContractError(f"{late} rows have a created_timestamp at or after data_as_of")
+    foreign = int((ledger["iso3_code"] != iso3).sum())
+    if foreign:
+        raise LedgerContractError(f"{foreign} rows have an iso3_code other than {iso3}")
+
+
 def _write_build(
     country_dir: Path,
     build_id: str,
-    ledger: pd.DataFrame,
+    ledger: pa.Table,
     pins: pd.DataFrame,
     manifest: Dict[str, Any],
 ) -> Path:
@@ -80,7 +149,7 @@ def _write_build(
     country_dir.mkdir(parents=True, exist_ok=True)
     staging = country_dir / f".{build_id}.tmp"
     staging.mkdir()
-    ledger.to_parquet(staging / "ledger.parquet", index=False)
+    pq.write_table(ledger, staging / "ledger.parquet")
     pins.to_parquet(staging / "pins.parquet", index=False)
     (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     final = country_dir / build_id
@@ -116,8 +185,9 @@ def build_ledgers(
         country: Build only this ISO3 code from the all-country result.
 
     Returns:
-        The shared build_id, the data_as_of cutoff, and the build folder of
-        every country built.
+        The shared build_id, the data_as_of cutoff, the build folder of every
+        country built, and the reason for every country that failed its
+        checks. A failed country gets no build folder and keeps its LATEST.
     """
     started = clock().replace(microsecond=0)
     build_id = make_build_id(started, git)
@@ -129,33 +199,36 @@ def build_ledgers(
     )
     frame = result.frame
     if country:
-        frame = frame[frame["iso3_code"] == country.upper()]
+        frame = frame[_country_codes(frame) == country.upper()]
 
     built: Dict[str, Path] = {}
-    for iso3, rows in frame.groupby("iso3_code", sort=True):
+    failed: Dict[str, str] = {}
+    for iso3, rows in frame.groupby(_country_codes(frame), sort=True):
         raw_pins = delta_store.load_table(iso3)
         govt_pins = prepare_schools_frame(raw_pins)
         pins_snapshot = raw_pins[
             [_snapshot_id_column(raw_pins), *PIN_COLUMNS]
         ].reset_index(drop=True)
-        ledger = (
-            rows.merge(govt_pins, on="school_id_giga", how="left")
-            .sort_values(SORT_KEY, kind="stable")
-            .reset_index(drop=True)
-        )
+        try:
+            ledger = cast_to_ledger_schema(rows.merge(govt_pins, on="school_id_giga", how="left"))
+            _check_ledger(ledger.to_pandas(), iso3=iso3, data_as_of=pd.Timestamp(started))
+        except LedgerContractError as exc:
+            failed[iso3] = str(exc)
+            continue
+        ledger = ledger.sort_by(SORT_KEY)
         manifest = {
             "manifest_version": MANIFEST_VERSION,
             "build_id": build_id,
             "country_iso3": iso3,
             "data_as_of": data_as_of,
             "min_app_version": MIN_APP_VERSION,
-            "ledger": {"rows": len(ledger)},
+            "ledger": {"rows": ledger.num_rows},
         }
         built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_snapshot, manifest)
 
     for iso3 in built:
         _point_latest(ledger_root / iso3, build_id)
-    return RunSummary(build_id=build_id, data_as_of=data_as_of, built=built)
+    return RunSummary(build_id=build_id, data_as_of=data_as_of, built=built, failed=failed)
 
 
 def missing_environment(environ: Mapping[str, str]) -> List[str]:
@@ -235,12 +308,8 @@ def main(
         git=read_git_state(),
         country=args.country,
     )
-    print(f"build_id {summary.build_id}, data_as_of {summary.data_as_of}")
-    for iso3, path in summary.built.items():
-        print(f"{iso3}: {path}")
-    if not summary.built:
-        print("No country was built.")
-    return 0
+    print(summary.report())
+    return summary.exit_status
 
 
 if __name__ == "__main__":

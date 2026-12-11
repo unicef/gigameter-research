@@ -2,10 +2,15 @@
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from ledger_fixtures import ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
 from src.utils.ledger_source import QueryStats, SourceResult
@@ -18,44 +23,20 @@ COUNTRY_B = "QQB"
 STARTED = datetime(2026, 12, 10, 17, 15, tzinfo=timezone.utc)
 GIT = GitState(commit="abc1234" + "0" * 33, short_sha="abc1234")
 BUILD_ID = "20261210T171500Z-abc1234"
+LATER = datetime(2026, 12, 11, 9, 0, tzinfo=timezone.utc)
+LATER_ID = "20261211T090000Z-abc1234"
 BUILD_FILES = {"ledger.parquet", "pins.parquet", "manifest.json"}
 
 
-def _row(measurement_id: int, iso3: str, school: str, created: str) -> dict:
-    return {
-        "measurement_id": measurement_id,
-        "school_id_giga": school,
-        "school_id_govt": f"govt-{school}",
-        "school_name": f"School {school}",
-        "country": f"Country {iso3}",
-        "iso3_code": iso3,
-        "device_id": "device-1",
-        "browser_id": "browser-1",
-        "created_timestamp": pd.Timestamp(created, tz="UTC"),
-        "detected_latitude": 10.0,
-        "detected_longitude": 20.0,
-        "detected_location_accuracy": 25.0,
-        "bssid_count": 1,
-        "app_version": "2.0.3",
-        "offline_synced": False,
-        "backend_device_id": "backend-1",
-        "app_instance_id": "instance-1",
-        "wifi_unavailable_reason": None,
-        "ssid_source": None,
-        "detected_wifi_ssid": "SyntheticNet",
-        "detected_wifi_bssid": "00:00:5e:00:53:01",
-        "wifi_signal_dbm": -60.0,
-    }
-
-
-def _ledger_rows() -> pd.DataFrame:
+def _ledger_rows(**first_row) -> pd.DataFrame:
+    """Two synthetic countries; `first_row` overrides columns of the first QQA row."""
     return pd.DataFrame(
         [
-            _row(1, COUNTRY_A, "school-a1", "2026-11-03T08:00:00"),
-            _row(2, COUNTRY_A, "school-a2", "2026-11-01T08:00:00"),
-            _row(3, COUNTRY_A, "school-a1", "2026-11-02T08:00:00"),
-            _row(4, COUNTRY_B, "school-b1", "2026-10-05T08:00:00"),
-            _row(5, COUNTRY_B, "school-b1", "2026-10-04T08:00:00"),
+            ledger_row(1, COUNTRY_A, "school-a1", "2026-11-03T08:00:00", **first_row),
+            ledger_row(2, COUNTRY_A, "school-a2", "2026-11-01T08:00:00"),
+            ledger_row(3, COUNTRY_A, "school-a1", "2026-11-02T08:00:00"),
+            ledger_row(4, COUNTRY_B, "school-b1", "2026-10-05T08:00:00"),
+            ledger_row(5, COUNTRY_B, "school-b1", "2026-10-04T08:00:00"),
         ]
     )
 
@@ -214,3 +195,164 @@ def test_rerun_writes_a_new_build_and_keeps_the_previous_one(tmp_path):
     assert {p.name for p in country_dir.iterdir()} == {"LATEST", BUILD_ID, summary.build_id}
     assert (country_dir / "LATEST").read_text() == summary.build_id + "\n"
     assert (country_dir / BUILD_ID / "ledger.parquet").read_bytes() == first_ledger
+
+
+def _rebuild_later_from(root: Path, frame: pd.DataFrame):
+    """Build once from good rows, then rebuild at LATER from `frame`."""
+    _build(root)
+    return _build(root, source=FakeSource(frame), started=LATER)
+
+
+def _assert_previous_latest_kept(root: Path, iso3: str) -> None:
+    country_dir = root / iso3
+    assert (country_dir / "LATEST").read_text() == BUILD_ID + "\n"
+    assert {p.name for p in country_dir.iterdir()} == {"LATEST", BUILD_ID}
+
+
+COUNTRY_FAILURES = {
+    "cast failure": ({"bssid_count": "many"}, "bssid_count"),
+    "duplicate measurement_id from two BSSIDs": (
+        {"measurement_id": 3, "detected_wifi_bssid": "00:00:5e:00:53:02"},
+        "measurement_id",
+    ),
+    "null detected_latitude": ({"detected_latitude": None}, "detected_latitude"),
+    "null detected_longitude": ({"detected_longitude": None}, "detected_longitude"),
+    "latitude above 90": ({"detected_latitude": 90.5}, "detected_latitude"),
+    "longitude below -180": ({"detected_longitude": -180.5}, "detected_longitude"),
+    "app_version below 2.0.2": ({"app_version": "2.0.1"}, "app_version"),
+    "app_version shorter than 2.0.2": ({"app_version": "2.0"}, "app_version"),
+    "app_version not parseable": ({"app_version": "beta"}, "app_version"),
+    "null app_version": ({"app_version": None}, "app_version"),
+    "null created_timestamp": ({"created_timestamp": None}, "created_timestamp"),
+    "created_timestamp at data_as_of": (
+        {"created_timestamp": pd.Timestamp(LATER)},
+        "created_timestamp",
+    ),
+    "created_timestamp after data_as_of": (
+        {"created_timestamp": pd.Timestamp(LATER) + pd.Timedelta(seconds=1)},
+        "created_timestamp",
+    ),
+    "created_timestamp without a time zone": (
+        {"created_timestamp": datetime(2026, 11, 3, 8)},
+        "time zone",
+    ),
+    "iso3_code differs from the country folder": ({"iso3_code": "qqa"}, "iso3_code"),
+}
+
+
+@pytest.mark.parametrize(
+    ("first_row", "reason"), COUNTRY_FAILURES.values(), ids=COUNTRY_FAILURES.keys()
+)
+def test_a_country_breaking_the_ledger_contract_is_skipped_and_keeps_its_latest(
+    tmp_path, first_row, reason
+):
+    summary = _rebuild_later_from(tmp_path, _ledger_rows(**first_row))
+
+    assert list(summary.failed) == [COUNTRY_A]
+    assert reason in summary.failed[COUNTRY_A]
+    assert summary.exit_status != 0
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+    assert sorted(summary.built) == [COUNTRY_B]
+    assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
+
+
+FRAME_FAILURES = {
+    "missing column": (lambda frame: frame.drop(columns=["ssid_source"]), "ssid_source"),
+    "extra column": (
+        lambda frame: frame.assign(detected_location_distance=1.0),
+        "detected_location_distance",
+    ),
+    "derived date": (lambda frame: frame.assign(date="2026-11-01"), "date"),
+    "derived tz_name": (lambda frame: frame.assign(tz_name="UTC"), "tz_name"),
+    "derived local_hour": (lambda frame: frame.assign(local_hour=8), "local_hour"),
+    "derived is_operational_hours": (
+        lambda frame: frame.assign(is_operational_hours=True),
+        "is_operational_hours",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"), FRAME_FAILURES.values(), ids=FRAME_FAILURES.keys()
+)
+def test_a_column_set_off_the_declared_schema_fails_every_country(tmp_path, change, reason):
+    summary = _rebuild_later_from(tmp_path, change(_ledger_rows()))
+
+    assert summary.built == {}
+    assert sorted(summary.failed) == [COUNTRY_A, COUNTRY_B]
+    assert all(reason in why for why in summary.failed.values())
+    assert summary.exit_status != 0
+    for iso3 in (COUNTRY_A, COUNTRY_B):
+        _assert_previous_latest_kept(tmp_path, iso3)
+
+
+def test_raw_trino_dtypes_cast_to_the_declared_schema(tmp_path):
+    plus3 = timezone(timedelta(hours=3))
+    frame = _ledger_rows()
+    frame["measurement_id"] = frame["measurement_id"].astype(object)
+    frame["bssid_count"] = frame["bssid_count"].astype("int32")
+    frame["wifi_signal_dbm"] = pd.Series([Decimal("-60.50")] * len(frame), dtype=object)
+    frame["offline_synced"] = pd.Series([None, True, False, False, None], dtype=object)
+    frame["created_timestamp"] = pd.Series(
+        [ts.to_pydatetime().astimezone(plus3) for ts in frame["created_timestamp"]],
+        dtype=object,
+    )
+
+    summary = _build(tmp_path, source=FakeSource(frame))
+
+    assert summary.failed == {}
+    ledger_path = tmp_path / COUNTRY_A / BUILD_ID / "ledger.parquet"
+    schema = pq.read_schema(ledger_path)
+    assert schema.field("measurement_id").type == pa.int64()
+    assert schema.field("bssid_count").type == pa.int64()
+    assert schema.field("wifi_signal_dbm").type == pa.float64()
+    assert schema.field("offline_synced").type == pa.bool_()
+    assert schema.field("created_timestamp").type == pa.timestamp("us", tz="UTC")
+    assert schema.field("school_id_giga").type == pa.string()
+    ledger = pd.read_parquet(ledger_path)
+    assert ledger["measurement_id"].tolist() == [2, 3, 1]
+    assert ledger["wifi_signal_dbm"].tolist() == [-60.5, -60.5, -60.5]
+    assert ledger["offline_synced"].tolist() == [True, False, None]
+    assert ledger["created_timestamp"].tolist() == [
+        pd.Timestamp("2026-11-01T08:00:00", tz="UTC"),
+        pd.Timestamp("2026-11-02T08:00:00", tz="UTC"),
+        pd.Timestamp("2026-11-03T08:00:00", tz="UTC"),
+    ]
+
+
+def test_values_on_the_contract_limits_pass(tmp_path):
+    frame = pd.DataFrame(
+        [
+            ledger_row(1, COUNTRY_A, "school-a1", "2026-11-01T08:00:00",
+                       detected_latitude=90.0, detected_longitude=-180.0, app_version="2.0.10"),
+            ledger_row(2, COUNTRY_A, "school-a2", "2026-11-02T08:00:00",
+                       detected_latitude=-90.0, detected_longitude=180.0, app_version="2.0.2"),
+            ledger_row(3, COUNTRY_A, "school-a1", "2026-12-10T17:14:59",
+                       app_version="2.0.3-beta"),
+        ]
+    )
+
+    summary = _build(tmp_path, source=FakeSource(frame))
+
+    assert summary.failed == {}
+    assert sorted(summary.built) == [COUNTRY_A]
+
+
+def test_the_run_report_names_every_failed_country_with_its_reason(tmp_path):
+    frame = _ledger_rows(measurement_id=3)
+    frame.loc[frame["iso3_code"] == COUNTRY_B, "detected_latitude"] = None
+
+    summary = _rebuild_later_from(tmp_path, frame)
+
+    assert summary.exit_status != 0
+    failure_lines = [line for line in summary.report().splitlines() if "failed" in line]
+    assert len(failure_lines) == 2
+    assert any(COUNTRY_A in line and "measurement_id" in line for line in failure_lines)
+    assert any(COUNTRY_B in line and "detected_latitude" in line for line in failure_lines)
+
+
+def test_a_clean_run_has_no_failures_and_exits_zero(tmp_path):
+    summary = _build(tmp_path)
+
+    assert summary.failed == {}
+    assert summary.exit_status == 0
