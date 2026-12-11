@@ -53,3 +53,5 @@ ADR.md
 
 # tests
 *.ipynb
+# Local agent tickets and specs (may hold real data)
+.scratch/

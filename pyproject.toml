@@ -22,7 +22,11 @@ dependencies = [
     "python-dotenv>=1.2",
 ]
 
+[project.scripts]
+gigameter-build-ledger = "src.utils.ledger_build:main"
+
 [project.optional-dependencies]
+build = ["trino>=0.335", "delta-sharing>=1.2", "requests>=2.32"]
 dashboard = ["streamlit>=1.61"]
 docs = [
     "mkdocs>=1.6",
@@ -31,7 +35,7 @@ docs = [
     "mike>=2.2",
     "pymdown-extensions>=10,<11",
 ]
-dev = ["pytest>=8.4"]
+dev = ["pytest>=8.4", "jsonschema>=4.23"]
 
 [tool.setuptools.packages.find]
 include = ["src", "src.*"]
