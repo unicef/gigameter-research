@@ -777,6 +777,22 @@ def test_a_first_build_records_null_comparisons_with_a_previous_build(tmp_path):
         assert _manifest(tmp_path, iso3)["warnings"] == FIRST_BUILD_WARNINGS
 
 
+def test_a_latest_naming_a_missing_build_records_null_comparisons_and_warns(tmp_path, caplog):
+    country_dir = tmp_path / COUNTRY_A
+    country_dir.mkdir()
+    (country_dir / "LATEST").write_text("20261201T000000Z-abc1234\n")
+
+    with caplog.at_level("WARNING"):
+        summary = _build(tmp_path)
+
+    assert summary.exit_status == 0
+    assert _manifest(tmp_path, COUNTRY_A)["warnings"] == FIRST_BUILD_WARNINGS
+    assert any(
+        COUNTRY_A in r.message and "20261201T000000Z-abc1234" in r.message
+        for r in caplog.records
+    )
+
+
 def test_rows_with_a_null_device_id_or_zero_zero_coordinates_are_counted(tmp_path, caplog):
     frame = pd.DataFrame(
         [

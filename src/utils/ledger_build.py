@@ -220,10 +220,15 @@ def _count_row_warnings(ledger: pd.DataFrame, iso3: str) -> Dict[str, int]:
 
 
 def _previous_build(ledger_root: Path, iso3: str) -> Optional[Build]:
-    """The build the country's LATEST names before this run moves it, or None if it has none."""
+    """
+    The build the country's LATEST names before this run moves it, or None
+    when it has no LATEST or its LATEST names a missing build, which is warned.
+    """
     try:
         return resolve_ledger(iso3, environ={LEDGER_DIR_ENV: str(ledger_root)})
-    except LedgerNotFoundError:
+    except LedgerNotFoundError as exc:
+        if (ledger_root / iso3 / "LATEST").is_file():
+            logger.warning("%s: no previous build to compare against: %s", iso3, exc)
         return None
 
 
@@ -254,7 +259,7 @@ def _count_pin_changes(previous: pd.DataFrame, current: pd.DataFrame) -> Dict[st
 
 
 def _compare_with_previous(
-    previous: Optional[Build], rows: int, snapshot: pd.DataFrame, iso3: str
+    previous: Optional[Build], row_count: int, snapshot: pd.DataFrame, iso3: str
 ) -> Dict[str, Any]:
     """
     Changes since the country's previous LATEST, all null on its first build.
@@ -266,7 +271,7 @@ def _compare_with_previous(
         return dict.fromkeys(
             ("rows_vs_previous", "pins_moved", "pins_added", "pins_removed", "previous_build_id")
         )
-    rows_vs_previous = rows - int(previous.manifest["ledger"]["rows"])
+    rows_vs_previous = row_count - int(previous.manifest["ledger"]["rows"])
     if rows_vs_previous < 0:
         logger.warning(
             "%s: %d fewer rows than the previous LATEST, build %s",
