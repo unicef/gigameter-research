@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
+COVERAGE_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_coverage.sql"
+COVERAGE_COUNTS = ("rows_total", "rows_with_coords", "schools_any", "schools_with_coords")
 MIN_APP_VERSION = "2.0.2"
 VERSION_PREFIX = re.compile(r"^[0-9]+(\.[0-9]+)*")
 MANIFEST_VERSION = 1
@@ -241,6 +243,52 @@ def _check_ledger(ledger: pd.DataFrame, *, iso3: str, data_as_of: pd.Timestamp) 
         )
 
 
+def _coverage_by_country(coverage: pd.DataFrame) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    The coverage query's rows as manifest `coverage_by_month` entries, per
+    country in month order. `month_utc` is a UTC calendar month, for coverage
+    and provenance only, never an analysis window.
+    """
+    ordered = coverage.sort_values("month_utc")
+    return {
+        iso3: [
+            {"month_utc": str(row["month_utc"]), **{name: int(row[name]) for name in COVERAGE_COUNTS}}
+            for row in rows.to_dict("records")
+        ]
+        for iso3, rows in ordered.groupby(_country_codes(ordered), sort=True)
+    }
+
+
+def _check_coverage(ledger: pd.DataFrame, coverage_by_month: List[Dict[str, Any]]) -> None:
+    """
+    Raise `LedgerContractError` when the ledger's rows or distinct schools in
+    any month_utc differ from the coverage query's `rows_with_coords` or
+    `schools_with_coords`.
+    """
+    months = ledger["created_timestamp"].dt.strftime("%Y-%m")
+    rows = months.value_counts()
+    schools = ledger.groupby(months)["school_id_giga"].nunique()
+    expected = {
+        entry["month_utc"]: (entry["rows_with_coords"], entry["schools_with_coords"])
+        for entry in coverage_by_month
+    }
+    differences = []
+    for month in sorted(set(rows.index) | set(expected)):
+        actual = (int(rows.get(month, 0)), int(schools.get(month, 0)))
+        wanted = expected.get(month, (0, 0))
+        if actual != wanted:
+            differences.append(
+                f"{month}: ledger {actual[0]} rows and {actual[1]} schools, "
+                f"coverage query {wanted[0]} and {wanted[1]}"
+            )
+    if differences:
+        raise LedgerContractError(
+            "ledger disagrees with the coverage query's rows_with_coords and "
+            "schools_with_coords per month_utc (" + "; ".join(differences) + "). "
+            "Coordinates backfilled between the two queries can cause this; rerun the build"
+        )
+
+
 def _write_build(
     country_dir: Path,
     build_id: str,
@@ -280,7 +328,7 @@ def build_ledgers(
     Build a ledger, pins snapshot, and manifest for every country in one query.
 
     Args:
-        source: Runs the all-country ledger query.
+        source: Runs the all-country ledger and coverage queries.
         delta_store: Reads each country's pins and Delta table version.
         ledger_root: Folder holding one `{ISO3}/` folder per country.
         clock: Returns the current UTC time; its first reading is the build start.
@@ -301,11 +349,17 @@ def build_ledgers(
     started = clock().replace(microsecond=0)
     build_id = make_build_id(started, git)
     data_as_of = _utc_text(started)
-    result = source.fetch(
-        LEDGER_SQL.read_text(),
-        [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"],
-        build_id=build_id,
-    )
+    params = [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"]
+    result = source.fetch(LEDGER_SQL.read_text(), params, build_id=build_id)
+    coverage_sql = COVERAGE_SQL.read_bytes()
+    coverage = source.fetch(coverage_sql.decode(), params, build_id=build_id)
+    coverage_query = {
+        "file": COVERAGE_SQL.relative_to(REPO_ROOT).as_posix(),
+        "sha256": hashlib.sha256(coverage_sql).hexdigest(),
+        "query_id": coverage.stats.query_id,
+        "trino_elapsed_s": coverage.stats.trino_elapsed_s,
+    }
+    coverage_by_country = _coverage_by_country(coverage.frame)
     frame = result.frame
     if country:
         frame = frame[_country_codes(frame) == country.upper()]
@@ -327,6 +381,8 @@ def build_ledgers(
             )
             ledger_frame = ledger.to_pandas()
             _check_ledger(ledger_frame, iso3=iso3, data_as_of=pd.Timestamp(started))
+            coverage_by_month = coverage_by_country.get(iso3, [])
+            _check_coverage(ledger_frame, coverage_by_month)
         except LedgerContractError as exc:
             failed[iso3] = str(exc)
             continue
@@ -339,6 +395,7 @@ def build_ledgers(
             "country_iso3": iso3,
             "data_as_of": data_as_of,
             "min_app_version": MIN_APP_VERSION,
+            "coverage_query": coverage_query,
             "pins": {
                 "delta_table_version": country_pins.delta_table_version,
                 "pulled_at": country_pins.pulled_at,
@@ -347,6 +404,7 @@ def build_ledgers(
                 "warnings": _pin_warnings(country_pins.snapshot),
             },
             "ledger": {"rows": ledger.num_rows},
+            "coverage_by_month": coverage_by_month,
             "warnings": pin_gaps,
         }
         built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_parquet, manifest)

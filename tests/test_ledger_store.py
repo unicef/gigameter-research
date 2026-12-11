@@ -7,13 +7,14 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from ledger_fixtures import ledger_row
+from ledger_fixtures import coverage_row, ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
 from src.utils.ledger_source import QueryStats, SourceResult
 from src.utils.ledger_store import LedgerNotFoundError, ledger_root, list_countries, resolve_ledger
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+COVERAGE_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_coverage.sql"
 COUNTRY_A = "QQA"
 COUNTRY_B = "QQB"
 OLD_BUILD = "20261201T090000Z-abc1234"
@@ -94,9 +95,14 @@ def test_resolves_what_the_ledger_build_writes(tmp_path):
         COUNTRY_B: pd.DataFrame({"school_id_giga": ["school-b1"], "latitude": [11.0], "longitude": [21.0]}),
     }
 
+    coverage = pd.DataFrame(
+        [coverage_row(COUNTRY_A, "2026-11", 1, 1, 1, 1), coverage_row(COUNTRY_B, "2026-11", 1, 1, 1, 1)]
+    )
+
     class Source:
         def fetch(self, sql, params, *, build_id):
-            return SourceResult(frame=rows.copy(), stats=QueryStats("query-1", 1.0, 0.5))
+            frame = coverage if sql == COVERAGE_SQL.read_text() else rows
+            return SourceResult(frame=frame.copy(), stats=QueryStats("query-1", 1.0, 0.5))
 
     class Delta:
         def table_version(self, iso3):

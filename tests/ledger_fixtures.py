@@ -36,3 +36,22 @@ def ledger_row(measurement_id: int, iso3: str, school: str, created: str, /, **o
     }
     row.update(overrides)
     return row
+
+
+def coverage_row(
+    iso3: str,
+    month_utc: str,
+    rows_total: int,
+    rows_with_coords: int,
+    schools_any: int,
+    schools_with_coords: int,
+) -> dict:
+    """One coverage query row, its counts in the query's column order."""
+    return {
+        "iso3_code": iso3,
+        "month_utc": month_utc,
+        "rows_total": rows_total,
+        "rows_with_coords": rows_with_coords,
+        "schools_any": schools_any,
+        "schools_with_coords": schools_with_coords,
+    }

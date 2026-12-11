@@ -11,7 +11,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from ledger_fixtures import ledger_row
+from ledger_fixtures import coverage_row, ledger_row
 
 from src.utils.ledger_build import GitState, build_ledgers
 from src.utils.ledger_pins import DeltaUnavailableError, PinsTableMissingError
@@ -19,6 +19,8 @@ from src.utils.ledger_source import QueryStats, SourceResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEDGER_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_all.sql"
+COVERAGE_SQL = REPO_ROOT / "sql" / "fetch_spatial_confidence_ledger_coverage.sql"
+QUERY_PARAMS = ["2.0.2", "2026-12-10 17:15:00 UTC"]
 
 COUNTRY_A = "QQA"
 COUNTRY_B = "QQB"
@@ -53,13 +55,33 @@ def _pins(*schools: tuple) -> pd.DataFrame:
     )
 
 
+def _coverage(*rows: tuple) -> pd.DataFrame:
+    return pd.DataFrame([coverage_row(*row) for row in rows])
+
+
+def _agreeing_coverage() -> pd.DataFrame:
+    """Coverage whose with-coordinates counts match `_ledger_rows()`."""
+    return _coverage(
+        (COUNTRY_A, "2026-11", 5, 3, 3, 2),
+        (COUNTRY_B, "2026-10", 2, 2, 1, 1),
+    )
+
+
 class FakeSource:
-    def __init__(self, frame: pd.DataFrame) -> None:
+    """Serves `frame` for the ledger query and `coverage` for the coverage query."""
+
+    def __init__(self, frame: pd.DataFrame, coverage: pd.DataFrame = None) -> None:
         self.frame = frame
+        self.coverage = _agreeing_coverage() if coverage is None else coverage
         self.calls: list = []
 
     def fetch(self, sql: str, params, *, build_id: str) -> SourceResult:
         self.calls.append((sql, list(params), build_id))
+        if sql == COVERAGE_SQL.read_text():
+            return SourceResult(
+                frame=self.coverage.copy(),
+                stats=QueryStats(query_id="coverage-1", trino_elapsed_s=2.0, download_s=0.1),
+            )
         return SourceResult(
             frame=self.frame.copy(),
             stats=QueryStats(query_id="query-1", trino_elapsed_s=1.0, download_s=0.5),
@@ -144,6 +166,12 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
         "country_iso3": COUNTRY_B,
         "data_as_of": "2026-12-10T17:15:00Z",
         "min_app_version": "2.0.2",
+        "coverage_query": {
+            "file": "sql/fetch_spatial_confidence_ledger_coverage.sql",
+            "sha256": hashlib.sha256(COVERAGE_SQL.read_bytes()).hexdigest(),
+            "query_id": "coverage-1",
+            "trino_elapsed_s": 2.0,
+        },
         "pins": {
             "delta_table_version": 7,
             "pulled_at": "2026-12-10T17:15:00Z",
@@ -152,23 +180,30 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
             "warnings": {"out_of_range": 0, "zero_zero": 0},
         },
         "ledger": {"rows": 2},
+        "coverage_by_month": [
+            {"month_utc": "2026-10", "rows_total": 2, "rows_with_coords": 2,
+             "schools_any": 1, "schools_with_coords": 1},
+        ],
         "warnings": {"schools_without_pin": 0, "rows_without_pin": 0},
     }
 
 
-def test_build_runs_one_query_tagged_with_its_build_id(tmp_path):
+def test_build_runs_the_ledger_and_coverage_queries_at_one_cutoff_tagged_with_its_build_id(
+    tmp_path,
+):
     source = FakeSource(_ledger_rows())
 
     _build(tmp_path, source=source)
 
-    assert source.calls == [
-        (LEDGER_SQL.read_text(), ["2.0.2", "2026-12-10 17:15:00 UTC"], BUILD_ID)
-    ]
+    assert sorted(source.calls) == sorted([
+        (LEDGER_SQL.read_text(), QUERY_PARAMS, BUILD_ID),
+        (COVERAGE_SQL.read_text(), QUERY_PARAMS, BUILD_ID),
+    ])
 
 
-def _sql_without_comments() -> str:
+def _sql_without_comments(path: Path = LEDGER_SQL) -> str:
     return "\n".join(
-        line.split("--", 1)[0] for line in LEDGER_SQL.read_text().splitlines()
+        line.split("--", 1)[0] for line in path.read_text().splitlines()
     )
 
 
@@ -199,6 +234,30 @@ def test_ledger_sql_is_parameterised_and_selects_the_ledger_columns():
         "wifi_unavailable_reason",
         "ssid_source",
     } <= columns
+
+
+def test_coverage_sql_takes_the_ledger_parameters_and_filters_and_counts_per_month_utc():
+    sql = _sql_without_comments(COVERAGE_SQL)
+    ledger_sql = _sql_without_comments(LEDGER_SQL)
+
+    assert sql.count("?") == 2
+    assert "{" not in sql
+    assert not re.search(r"'\d{4}-\d{2}", sql)
+    assert set(re.findall(r"'([A-Z]{3})'", sql)) <= {"UTC"}
+    shared_filters = [
+        line.strip() for line in ledger_sql.splitlines()
+        if any(part in line for part in ("?", "TRY(TRANSFORM", "m.source", "school.deleted"))
+    ]
+    assert len(shared_filters) == 5
+    assert all(line in sql for line in shared_filters)
+    assert _selected_columns(sql) == {
+        "iso3_code",
+        "month_utc",
+        "rows_total",
+        "rows_with_coords",
+        "schools_any",
+        "schools_with_coords",
+    }
 
 
 def test_country_filter_builds_only_that_country(tmp_path):
@@ -370,8 +429,9 @@ def test_values_on_the_contract_limits_pass(tmp_path):
                        app_version="2.0.3-beta"),
         ]
     )
+    coverage = _coverage((COUNTRY_A, "2026-11", 2, 2, 2, 2), (COUNTRY_A, "2026-12", 1, 1, 1, 1))
 
-    summary = _build(tmp_path, source=FakeSource(frame))
+    summary = _build(tmp_path, source=FakeSource(frame, coverage))
 
     assert summary.failed == {}
     assert sorted(summary.built) == [COUNTRY_A]
@@ -614,3 +674,83 @@ def test_a_clean_run_has_no_failures_and_exits_zero(tmp_path):
 
     assert summary.failed == {}
     assert summary.exit_status == 0
+
+
+def test_coverage_by_month_takes_every_month_and_count_from_the_coverage_query(tmp_path):
+    plus3 = timezone(timedelta(hours=3))
+    frame = pd.DataFrame(
+        [
+            ledger_row(1, COUNTRY_A, "school-a1", "2026-09-02T08:00:00"),
+            ledger_row(2, COUNTRY_A, "school-a1", "2026-09-30T23:30:00",
+                       created_timestamp=datetime(2026, 10, 1, 2, 30, tzinfo=plus3)),
+            ledger_row(3, COUNTRY_A, "school-a1", "2026-11-03T08:00:00"),
+            ledger_row(4, COUNTRY_A, "school-a2", "2026-11-04T08:00:00"),
+            ledger_row(5, COUNTRY_B, "school-b1", "2026-10-05T08:00:00"),
+        ]
+    )
+    coverage = _coverage(
+        (COUNTRY_A, "2026-11", 3, 2, 2, 2),
+        (COUNTRY_A, "2026-09", 5, 2, 3, 1),
+        (COUNTRY_A, "2026-10", 4, 0, 2, 0),
+        (COUNTRY_B, "2026-10", 1, 1, 1, 1),
+    )
+
+    summary = _build(tmp_path, source=FakeSource(frame, coverage))
+
+    assert summary.failed == {}
+    manifest = _manifest(tmp_path, COUNTRY_A)
+    assert manifest["coverage_by_month"] == [
+        {"month_utc": "2026-09", "rows_total": 5, "rows_with_coords": 2,
+         "schools_any": 3, "schools_with_coords": 1},
+        {"month_utc": "2026-10", "rows_total": 4, "rows_with_coords": 0,
+         "schools_any": 2, "schools_with_coords": 0},
+        {"month_utc": "2026-11", "rows_total": 3, "rows_with_coords": 2,
+         "schools_any": 2, "schools_with_coords": 2},
+    ]
+    assert manifest["coverage_query"] == {
+        "file": "sql/fetch_spatial_confidence_ledger_coverage.sql",
+        "sha256": hashlib.sha256(COVERAGE_SQL.read_bytes()).hexdigest(),
+        "query_id": "coverage-1",
+        "trino_elapsed_s": 2.0,
+    }
+
+
+COVERAGE_DISAGREEMENTS = {
+    "more rows with coordinates in the query": (
+        _coverage((COUNTRY_A, "2026-11", 5, 4, 3, 2), (COUNTRY_B, "2026-10", 2, 2, 1, 1)),
+        "2026-11",
+    ),
+    "more schools with coordinates in the query": (
+        _coverage((COUNTRY_A, "2026-11", 5, 3, 3, 3), (COUNTRY_B, "2026-10", 2, 2, 1, 1)),
+        "2026-11",
+    ),
+    "a query month with coordinates the ledger lacks": (
+        _coverage((COUNTRY_A, "2026-10", 1, 1, 1, 1), (COUNTRY_A, "2026-11", 5, 3, 3, 2),
+                  (COUNTRY_B, "2026-10", 2, 2, 1, 1)),
+        "2026-10",
+    ),
+    "a ledger month the query lacks": (
+        _coverage((COUNTRY_A, "2026-12", 5, 3, 3, 2), (COUNTRY_B, "2026-10", 2, 2, 1, 1)),
+        "2026-11",
+    ),
+    "a country the query lacks": (_coverage((COUNTRY_B, "2026-10", 2, 2, 1, 1)), "2026-11"),
+}
+
+
+@pytest.mark.parametrize(
+    ("coverage", "month"), COVERAGE_DISAGREEMENTS.values(), ids=COVERAGE_DISAGREEMENTS.keys()
+)
+def test_a_ledger_disagreeing_with_the_coverage_query_fails_the_country(
+    tmp_path, coverage, month
+):
+    _build(tmp_path)
+
+    summary = _build(tmp_path, source=FakeSource(_ledger_rows(), coverage), started=LATER)
+
+    assert list(summary.failed) == [COUNTRY_A]
+    reason = summary.failed[COUNTRY_A]
+    assert "coverage query" in reason and month in reason
+    assert "backfilled" in reason and "rerun" in reason
+    assert summary.exit_status != 0
+    _assert_previous_latest_kept(tmp_path, COUNTRY_A)
+    assert (tmp_path / COUNTRY_B / "LATEST").read_text() == LATER_ID + "\n"
