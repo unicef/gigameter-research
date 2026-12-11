@@ -6,10 +6,10 @@ governance, the national audit, single facilities, and single devices. One
 cached `FacilityValidator` per country and configuration feeds every tab, and
 only the open tab is rendered.
 
-Ledgers are read from `data/spatial_confidence_ledger/{ISO3}/`, one CSV or
-Parquet export of `sql/fetch_spatial_confidence_ledger.sql` per country,
-already merged with official pins and local time. Set `GIGAMETER_LEDGER_DIR`
-to read another folder and `GIGAMETER_LIVE_PINS=0` to start with ledger pins.
+Each country's LATEST build is resolved through `src.utils.ledger_store` from
+`GIGAMETER_LEDGER_DIR` (default `data/spatial_confidence_ledger` under the
+repository) and read as it is. Track 3 takes its pins from the same build's
+pins snapshot, so the app makes no Delta Sharing call.
 Access requires `password` in `.streamlit/secrets.toml` unless
 `GIGAMETER_AUTH_DISABLED=1` is set for local development.
 """
@@ -18,7 +18,6 @@ import hashlib
 import hmac
 import os
 import time
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
@@ -26,15 +25,13 @@ import streamlit as st
 
 from src.spatial_intelligence.config import DEFAULT_CONFIG, KNOWN_STRATEGIES, SpatialConfig
 from src.spatial_intelligence.facility_validator import FacilityValidator
-from src.utils.data_loader import TelemetryLoader, _delta_store_or_default, prepare_schools_frame
+from src.utils.data_loader import TelemetryLoader
+from src.utils.ledger_store import Build, LedgerNotFoundError, list_countries, resolve_ledger
 from tabs.common import DOCS, TAB_AUDIT, TAB_DEVICE, TAB_FACILITY, TAB_GOVERNANCE, TAB_KEY
 from tabs.tab_01_governance import render_tab_governance
 from tabs.tab_02_national_audit import render_tab_national_audit
 from tabs.tab_03_facility_truth import render_tab_facility_truth
 from tabs.tab_04_device_mobility import render_tab_device_mobility
-
-LEDGER_DIR = Path(os.environ.get("GIGAMETER_LEDGER_DIR", "data/spatial_confidence_ledger"))
-LIVE_PINS_DEFAULT = os.environ.get("GIGAMETER_LIVE_PINS", "1") != "0"
 
 # Settings exposed in the Advanced panel: (label, step, help).
 OVERRIDE_FIELDS = {
@@ -113,57 +110,31 @@ _require_password()
 # -------------------------------------------------------------------
 # Cached data and engines
 # -------------------------------------------------------------------
-@st.cache_data(ttl="10m", show_spinner=False)
-def discover_ledgers(root: str) -> Dict[str, Tuple[str, float]]:
-    """Newest `.csv` or `.parquet` ledger per country folder, with its mtime."""
-    ledgers = {}
-    root_path = Path(root)
-    if not root_path.is_dir():
-        return ledgers
-    for folder in sorted(p for p in root_path.iterdir() if p.is_dir()):
-        files = [f for f in folder.iterdir() if f.suffix in (".csv", ".parquet")]
-        if files:
-            newest = max(files, key=lambda f: f.stat().st_mtime)
-            ledgers[folder.name.upper()] = (str(newest), newest.stat().st_mtime)
-    return ledgers
-
-
 @st.cache_data(show_spinner="Loading ledger...", max_entries=4)
-def load_ledger(path: str, mtime: float) -> pd.DataFrame:
+def load_ledger(path: str, build_id: str) -> pd.DataFrame:
+    """The build's ledger as it is: its pins stay, and local time is computed on load."""
     return TelemetryLoader().load(file_path=path)
 
 
-@st.cache_data(ttl="6h", show_spinner="Loading official pins from Delta Sharing...", max_entries=8)
-def load_live_pins(iso3: str) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
-    """Raw Delta Sharing schools table, checked against the pins contract."""
-    try:
-        table = _delta_store_or_default(None).load_table(iso3)
-        prepare_schools_frame(table)
-    except Exception as exc:  # noqa: BLE001 - shown to the user, then falls back
-        return None, f"{type(exc).__name__}: {exc}"
-    keep = [c for c in ("giga_id_school", "school_id_giga", "latitude", "longitude") if c in table.columns]
-    return table[keep], None
+@st.cache_data(show_spinner=False, max_entries=4)
+def load_pins(path: str, build_id: str) -> pd.DataFrame:
+    """The build's pins snapshot, every school in the country, for Track 3."""
+    return pd.read_parquet(path)
 
 
 @st.cache_resource(show_spinner="Running the facility audit...", max_entries=4, ttl="6h")
 def build_engine(
-    path: str, mtime: float, iso3: str, overrides: Tuple[Tuple[str, Any], ...], live_pins: bool
+    build_id: str, ledger_path: str, pins_path: str, overrides: Tuple[Tuple[str, Any], ...]
 ) -> Dict[str, Any]:
-    """Validator, audit, and pins status for one ledger, configuration, and pins mode."""
+    """Validator and audit for one build and configuration, all tracks on the build's pins."""
     started = time.perf_counter()
-    df = load_ledger(path, mtime)
+    df = load_ledger(ledger_path, build_id)
     config = DEFAULT_CONFIG.with_overrides(**dict(overrides))
-    pins, pins_error = load_live_pins(iso3) if live_pins else (None, None)
-    validator = FacilityValidator(telemetry_df=df, config=config, entity_pins=pins)
+    validator = FacilityValidator(telemetry_df=df, config=config, entity_pins=load_pins(pins_path, build_id))
     validator.run_national_facility_audit()
     return {
         "validator": validator,
-        "pins_label": (
-            f"Delta Sharing, live ({len(validator.entity_pins):,} pins)"
-            if pins is not None
-            else f"Ledger pins ({len(validator.entity_pins):,} pins)"
-        ),
-        "pins_error": pins_error,
+        "pins_label": f"Pins snapshot of this build ({len(validator.entity_pins):,} pins)",
         "build_s": time.perf_counter() - started,
     }
 
@@ -215,7 +186,9 @@ def _overrides_panel() -> Tuple[Tuple[str, Any], ...]:
     return tuple(sorted(overrides.items()))
 
 
-def _dataset_panel(df: pd.DataFrame, path: str, engine: Dict[str, Any]) -> None:
+def _dataset_panel(df: pd.DataFrame, build: Build, engine: Dict[str, Any]) -> None:
+    manifest = build.manifest
+    warnings = manifest["warnings"]
     with st.container(border=True):
         st.markdown("**Dataset**")
         dates = df["local_date"].dropna()
@@ -224,6 +197,7 @@ def _dataset_panel(df: pd.DataFrame, path: str, engine: Dict[str, Any]) -> None:
             f"{df['device_id'].nunique():,} devices  \n"
             f"{dates.min()} to {dates.max()} (local dates)"
         )
+        st.caption(f"Data as of {manifest['data_as_of']} (UTC) · build `{build.build_id}`")
         if "app_version" in df.columns:
             versions = df["app_version"].value_counts(normalize=True).head(3)
             st.caption(
@@ -231,27 +205,25 @@ def _dataset_panel(df: pd.DataFrame, path: str, engine: Dict[str, Any]) -> None:
             )
         st.caption(f"Official pins: {engine['pins_label']}")
         st.caption(
+            f"Schools without a pin: {warnings['schools_without_pin']:,} · "
+            f"rows without a pin: {warnings['rows_without_pin']:,}"
+        )
+        st.caption(
             "Only rows with Google Wi-Fi coordinates are in the ledger; IP coordinates are never used."
         )
-        st.caption(f"`{Path(path).name}` · audit built in {engine['build_s']:.1f} s")
+        st.caption(f"Audit built in {engine['build_s']:.1f} s")
 
-
-ledgers = discover_ledgers(str(LEDGER_DIR))
 
 with st.sidebar:
     st.header("GigaMeter spatial research")
-    if not ledgers:
-        st.error(f"No ledgers found under `{LEDGER_DIR}/{{ISO3}}/`.", icon=":material/folder_off:")
+    try:
+        country = st.selectbox(
+            "Country", options=list_countries(), help="Countries with a LATEST build under the ledger directory."
+        )
+        build = resolve_ledger(country)
+    except LedgerNotFoundError as exc:
+        st.error(str(exc), icon=":material/folder_off:")
         st.stop()
-    country = st.selectbox("Country", options=list(ledgers), help="Folders found under the ledger directory.")
-    live_pins = st.toggle(
-        "Live official pins",
-        value=LIVE_PINS_DEFAULT,
-        help=(
-            "Load every official pin of the country from Delta Sharing for Track 3. "
-            "Off uses only pins of facilities present in the ledger."
-        ),
-    )
     geofence_radius = st.slider(
         "Device geofence radius (m)",
         min_value=50,
@@ -262,9 +234,8 @@ with st.sidebar:
     )
     overrides = _overrides_panel()
 
-path, mtime = ledgers[country]
 try:
-    engine = build_engine(path, mtime, country, overrides, live_pins)
+    engine = build_engine(build.build_id, str(build.ledger_path), str(build.pins_path), overrides)
 except Exception as exc:  # noqa: BLE001 - surfaced in the page
     st.error(f"Could not build the audit for {country}: {type(exc).__name__}: {exc}", icon=":material/error:")
     st.exception(exc)
@@ -275,13 +246,7 @@ validator.mobility_analyzer.set_geofence_radius(geofence_radius)
 df_telemetry = validator.spatial_profiler.df
 
 with st.sidebar:
-    _dataset_panel(df_telemetry, path, engine)
-
-if engine["pins_error"]:
-    st.warning(
-        f"Live pins unavailable, using ledger pins for Track 3. {engine['pins_error']}",
-        icon=":material/cloud_off:",
-    )
+    _dataset_panel(df_telemetry, build, engine)
 
 # -------------------------------------------------------------------
 # Header and tabs
