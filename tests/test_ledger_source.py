@@ -51,9 +51,9 @@ class FakeConnect:
 
 def test_trino_source_tags_the_query_and_returns_rows_with_stats():
     connect = FakeConnect()
-    source = TrinoSource.from_environ(ENVIRON, build_id="20261210T171500Z-abc1234", connect=connect)
+    source = TrinoSource.from_environ(ENVIRON, connect=connect)
 
-    result = source.fetch("SELECT ?", ["2.0.2"])
+    result = source.fetch("SELECT ?", ["2.0.2"], build_id="20261210T171500Z-abc1234")
 
     assert len(connect.calls) == 1
     kwargs = connect.calls[0]
@@ -77,10 +77,10 @@ def test_trino_source_tags_the_query_and_returns_rows_with_stats():
 
 def test_trino_source_does_not_retry_a_failed_query():
     connect = FakeConnect(fail=True)
-    source = TrinoSource.from_environ(ENVIRON, build_id="20261210T171500Z-abc1234", connect=connect)
+    source = TrinoSource.from_environ(ENVIRON, connect=connect)
 
     with pytest.raises(RuntimeError, match="query failed"):
-        source.fetch("SELECT 1", [])
+        source.fetch("SELECT 1", [], build_id="20261210T171500Z-abc1234")
 
     assert len(connect.calls) == 1
     assert len(connect.connections[0].cursor_.executed) == 1

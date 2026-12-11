@@ -125,18 +125,21 @@ def build_ledgers(
     result = source.fetch(
         LEDGER_SQL.read_text(),
         [MIN_APP_VERSION, f"{started:%Y-%m-%d %H:%M:%S} UTC"],
+        build_id=build_id,
     )
     frame = result.frame
     if country:
         frame = frame[frame["iso3_code"] == country.upper()]
 
-    written: Dict[str, Path] = {}
+    built: Dict[str, Path] = {}
     for iso3, rows in frame.groupby("iso3_code", sort=True):
         raw_pins = delta_store.load_table(iso3)
-        pins = prepare_schools_frame(raw_pins)
-        snapshot = raw_pins[[_snapshot_id_column(raw_pins), *PIN_COLUMNS]].reset_index(drop=True)
+        govt_pins = prepare_schools_frame(raw_pins)
+        pins_snapshot = raw_pins[
+            [_snapshot_id_column(raw_pins), *PIN_COLUMNS]
+        ].reset_index(drop=True)
         ledger = (
-            rows.merge(pins, on="school_id_giga", how="left")
+            rows.merge(govt_pins, on="school_id_giga", how="left")
             .sort_values(SORT_KEY, kind="stable")
             .reset_index(drop=True)
         )
@@ -148,11 +151,11 @@ def build_ledgers(
             "min_app_version": MIN_APP_VERSION,
             "ledger": {"rows": len(ledger)},
         }
-        written[iso3] = _write_build(ledger_root / iso3, build_id, ledger, snapshot, manifest)
+        built[iso3] = _write_build(ledger_root / iso3, build_id, ledger, pins_snapshot, manifest)
 
-    for iso3 in written:
+    for iso3 in built:
         _point_latest(ledger_root / iso3, build_id)
-    return RunSummary(build_id=build_id, data_as_of=data_as_of, built=written)
+    return RunSummary(build_id=build_id, data_as_of=data_as_of, built=built)
 
 
 def missing_environment(environ: Mapping[str, str]) -> List[str]:
@@ -224,14 +227,12 @@ def main(
         print("Missing environment variables: " + ", ".join(missing), file=sys.stderr)
         return 2
 
-    git = read_git_state()
-    started = datetime.now(timezone.utc).replace(microsecond=0)
     summary = build_ledgers(
-        source=TrinoSource.from_environ(environ, build_id=make_build_id(started, git)),
+        source=TrinoSource.from_environ(environ),
         delta_store=_delta_store_from_environ(environ),
         ledger_root=Path(environ["GIGAMETER_LEDGER_DIR"]).expanduser(),
-        clock=lambda: started,
-        git=git,
+        clock=lambda: datetime.now(timezone.utc),
+        git=read_git_state(),
         country=args.country,
     )
     print(f"build_id {summary.build_id}, data_as_of {summary.data_as_of}")

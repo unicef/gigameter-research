@@ -31,9 +31,9 @@ class SourceResult:
 
 
 class LedgerSource(Protocol):
-    """Runs one SQL statement with positional `?` parameters."""
+    """Runs one SQL statement with positional `?` parameters for a build."""
 
-    def fetch(self, sql: str, params: Sequence[Any]) -> SourceResult:
+    def fetch(self, sql: str, params: Sequence[Any], *, build_id: str) -> SourceResult:
         ...
 
 
@@ -64,7 +64,6 @@ class TrinoSource:
         host: str,
         port: int,
         user: str,
-        build_id: str,
         connect: Optional[Callable[..., Any]] = None,
     ) -> None:
         """
@@ -72,13 +71,11 @@ class TrinoSource:
             host: Trino host, usually the port-forward.
             port: Trino port.
             user: Trino user.
-            build_id: Tag attached to every query of this build.
             connect: DB-API `connect`. Defaults to `trino.dbapi.connect`.
         """
         self.host = host
         self.port = port
         self.user = user
-        self.build_id = build_id
         self._connect = connect
 
     @classmethod
@@ -86,7 +83,6 @@ class TrinoSource:
         cls,
         environ: Mapping[str, str],
         *,
-        build_id: str,
         connect: Optional[Callable[..., Any]] = None,
     ) -> "TrinoSource":
         """Configure from `TRINO_HOST`, `TRINO_PORT`, and `TRINO_USER`."""
@@ -94,19 +90,18 @@ class TrinoSource:
             host=environ["TRINO_HOST"],
             port=int(environ["TRINO_PORT"]),
             user=environ["TRINO_USER"],
-            build_id=build_id,
             connect=connect,
         )
 
-    def fetch(self, sql: str, params: Sequence[Any]) -> SourceResult:
-        """Run `sql` with positional parameters and download every row."""
+    def fetch(self, sql: str, params: Sequence[Any], *, build_id: str) -> SourceResult:
+        """Run `sql` with positional parameters, tagged with `build_id`, and download every row."""
         connect = self._connect or _trino_connect()
         connection = connect(
             host=self.host,
             port=self.port,
             user=self.user,
             source=TRINO_SOURCE_NAME,
-            client_tags=[self.build_id],
+            client_tags=[build_id],
             max_attempts=1,
             timezone="UTC",
         )

@@ -75,8 +75,8 @@ class FakeSource:
         self.frame = frame
         self.calls: list = []
 
-    def fetch(self, sql: str, params) -> SourceResult:
-        self.calls.append((sql, list(params)))
+    def fetch(self, sql: str, params, *, build_id: str) -> SourceResult:
+        self.calls.append((sql, list(params), build_id))
         return SourceResult(
             frame=self.frame.copy(),
             stats=QueryStats(query_id="query-1", trino_elapsed_s=1.0, download_s=0.5),
@@ -146,12 +146,14 @@ def test_build_writes_a_sorted_build_per_country_and_points_latest_at_it(tmp_pat
     }
 
 
-def test_build_runs_one_query_with_version_and_cutoff_parameters(tmp_path):
+def test_build_runs_one_query_tagged_with_its_build_id(tmp_path):
     source = FakeSource(_ledger_rows())
 
     _build(tmp_path, source=source)
 
-    assert source.calls == [(LEDGER_SQL.read_text(), ["2.0.2", "2026-12-10 17:15:00 UTC"])]
+    assert source.calls == [
+        (LEDGER_SQL.read_text(), ["2.0.2", "2026-12-10 17:15:00 UTC"], BUILD_ID)
+    ]
 
 
 def _sql_without_comments() -> str:
