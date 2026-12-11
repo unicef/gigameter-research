@@ -167,7 +167,7 @@ The ledger build is mergeable when:
 3. Every failure check has a test that triggers it, and every warning has a test that records it.
 4. A build that fails midway leaves `LATEST` and the previous build unchanged; a dirty build gets a `-dirty` `build_id` and never moves `LATEST`; a held lock blocks a second build.
 5. `ledger_store` resolves a build by `LATEST` or `build_id`, lists countries with a valid `LATEST`, and its errors name `GIGAMETER_LEDGER_DIR` and the resolved path, all under test.
-6. Tests run offline with a fake source and a fake Delta store, on synthetic fixtures, with environment variables injected and `.env` never read, on Python 3.10 with pandas 2.3 and Python 3.14 with pandas 3 ([ADR 0010](0010-python-and-dependencies.md)).
+6. Tests run offline with a fake source and a fake Delta store, on synthetic fixtures, with environment variables injected and `.env` never read, on Python 3.11 and Python 3.14, both with pandas 3 ([ADR 0010](0010-python-and-dependencies.md)).
 
 The ledger consumers are mergeable when:
 

@@ -14,4 +14,4 @@ Read ledgers through `src.utils.ledger_store`: `resolve_ledger(iso3)` follows `L
 
 ### Running tests
 
-Use `~/miniforge3/envs/py310/bin/python -m pytest -q`; plain pytest and the `.venv` are not set up.
+Use `~/miniforge3/envs/py311/bin/python -m pytest -q`; plain pytest and the `.venv` are not set up.

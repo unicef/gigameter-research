@@ -4,7 +4,7 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
 
 ## 1. Install and configure
 
-1. **Create a Python 3.10+ environment with the dashboard extra** inside a clone of the repository:
+1. **Create a Python 3.11+ environment with the dashboard extra** inside a clone of the repository:
 
    ```bash
    cd /path/to/gigameter-research

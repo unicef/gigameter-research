@@ -38,7 +38,7 @@ The three answers are reported separately and never merged into one flag. The me
 
 ## Installation
 
-Python 3.10 or newer is required.
+Python 3.11 or newer is required.
 
 ```bash
 git clone git@github.com:unicef/gigameter-research.git

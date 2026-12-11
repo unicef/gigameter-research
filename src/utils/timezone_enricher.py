@@ -166,6 +166,6 @@ def enrich_telemetry_with_local_time(
     df["local_date"] = df["local_created_timestamp"].dt.date
     df["local_hour"] = df["local_created_timestamp"].dt.hour
     df["local_day_of_week"] = df["local_created_timestamp"].dt.day_name()
-    df["is_weekday"] = df["local_created_timestamp"].dt.dayofweek < 5
+    df["is_weekday"] = df["local_created_timestamp"].dt.day_of_week < 5
 
     return df

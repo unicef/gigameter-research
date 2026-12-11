@@ -7,12 +7,12 @@ name = "gigameter-research"
 version = "0.3.2"
 description = "GigaMeter telemetry research: spatial geofencing, connectivity, and network diagnostics."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "Utku Can Ozturk" }]
 dependencies = [
     "giga-spatial>=0.9.8",
     "numpy>=2.2",
-    "pandas>=2.3,<4",
+    "pandas>=3.0,<4",
     "pyarrow>=17",
     "scikit-learn>=1.7",
     "plotly>=5.24",
@@ -27,7 +27,7 @@ gigameter-build-ledger = "src.utils.ledger_build:main"
 
 [project.optional-dependencies]
 build = ["trino>=0.335", "delta-sharing>=1.2", "requests>=2.32"]
-dashboard = ["streamlit>=1.61"]
+dashboard = ["streamlit>=1.68"]
 docs = [
     "mkdocs>=1.6",
     "mkdocs-material>=9.6",

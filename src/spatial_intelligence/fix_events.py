@@ -145,7 +145,7 @@ def mark_fix_events(
     frame["fix_carried"] = carried
     frame["fix_event_id"] = np.cumsum(new_event).astype("int64")
 
-    weekday = pd.to_datetime(frame["local_created_timestamp"]).dt.dayofweek
+    weekday = pd.to_datetime(frame["local_created_timestamp"]).dt.day_of_week
     frame["is_workday"] = weekday.isin(config.workdays)
 
     return frame.drop(columns=["created_timestamp_utc"], errors="ignore").rename(
