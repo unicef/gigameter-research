@@ -10,7 +10,19 @@ import streamlit as st
 
 from src.spatial_intelligence.facility_validator import FacilityValidator
 from src.spatial_intelligence.mobility_analyzer import REFERENCE_FACILITY_ANCHOR
-from tabs.common import DEVICE_KEY, DEVICE_SCHOOL_KEY, DOCS, MOBILITY_BADGE, badge, facility_label, fmt_m
+from tabs.common import (
+    DEVICE_KEY,
+    DEVICE_SCHOOL_KEY,
+    DOCS,
+    MOBILITY_BADGE,
+    badge,
+    category_label,
+    facility_label,
+    fmt_m,
+    plural,
+    short_ids,
+    style_cluster_traces,
+)
 
 
 def render_tab_device_mobility(validator: FacilityValidator) -> None:
@@ -39,13 +51,16 @@ def render_tab_device_mobility(validator: FacilityValidator) -> None:
     options = devices["device_id"].tolist()
     if st.session_state.get(DEVICE_KEY) not in options:
         st.session_state[DEVICE_KEY] = options[0]
+    prefixes = short_ids(options)
     device_id = pick_device.selectbox(
         "Device",
         options=options,
         format_func=lambda d: (
-            f"{d} · {by_device.loc[d, 'mobility_class']} · {by_device.loc[d, 'evidence_device_days']} days"
+            f"{category_label(by_device.loc[d, 'mobility_class'])} · "
+            f"{plural(int(by_device.loc[d, 'evidence_device_days']), 'day')} · {prefixes[str(d)]}"
         ),
         key=DEVICE_KEY,
+        help="Mobility class, evidence days, and the start of the device ID. Type to search.",
     )
 
     res = analyzer.analyze_device_mobility(device_id)
@@ -59,51 +74,50 @@ def render_tab_device_mobility(validator: FacilityValidator) -> None:
         else "the device's dominant cluster (no facility anchor)"
     )
     st.markdown(
-        f"{badge(res['mobility_class'], MOBILITY_BADGE)} · [classification rules]({DOCS['mobility']}) · "
-        f"config `{res['config_hash']}`"
+        f"{badge(res['mobility_class'], MOBILITY_BADGE)} · device `{device_id}` · "
+        f"[classification rules]({DOCS['mobility']}) · config `{res['config_hash']}`"
     )
-    with st.container(horizontal=True):
-        st.metric("Evidence days", res["evidence_device_days"], border=True, help="Distinct local dates with fix events.")
-        st.metric(
+    kpis = [
+        ("Evidence days", res["evidence_device_days"], "Distinct local dates with fix events."),
+        (
             "Fix events",
             f"{res['total_fix_events']:,}",
-            help=f"{res['total_scans']:,} rows, of which {res['carried_scans']:,} carried.",
-            border=True,
-        )
-        st.metric(
+            f"{res['total_scans']:,} rows, of which {res['carried_scans']:,} carried.",
+        ),
+        (
             "Supported clusters",
             f"{res['supported_cluster_count']} of {res['cluster_count']}",
-            help=f"Clusters spanning at least {analyzer.config.min_cluster_device_days} days.",
-            border=True,
-        )
-        st.metric("Noise share", f"{res['noise_share']:.0%}", border=True, help="Fix events outside any cluster.")
-        st.metric(
+            f"Clusters spanning at least {analyzer.config.min_cluster_device_days} days.",
+        ),
+        ("Noise share", f"{res['noise_share']:.1%}", "Fix events outside any cluster."),
+        (
             "Transitions",
             res["cluster_transitions"],
-            help="Changes of supported cluster between consecutive fix events, ignoring noise.",
-            border=True,
-        )
-        st.metric(
+            "Changes of supported cluster between consecutive fix events, ignoring noise.",
+        ),
+        (
             "Inside geofence",
-            f"{res['compliance_rate_pct']}%",
-            help=(
-                f"Fix events within {analyzer.geofence_radius_m:g} m of {reference}. "
-                f"Median distance {fmt_m(res['median_displacement_m'])}, max {fmt_m(res['max_displacement_m'])}."
-            ),
-            border=True,
-        )
+            f"{res['compliance_rate_pct']:.1f}%",
+            f"Fix events within {analyzer.geofence_radius_m:g} m of {reference}. "
+            f"Median distance {fmt_m(res['median_displacement_m'])}, max {fmt_m(res['max_displacement_m'])}.",
+        ),
+    ]
+    for row in (kpis[:3], kpis[3:]):
+        for column, (label, value, help_text) in zip(st.columns(len(row)), row):
+            column.metric(label, value, help=help_text, border=True)
 
     left, right = st.columns([3, 2])
     with left.container(border=True):
         st.markdown("**Map** · fix events by device cluster")
-        st.plotly_chart(analyzer.plot_device_mobility_map(device_id), width="stretch")
+        st.plotly_chart(style_cluster_traces(analyzer.plot_device_mobility_map(device_id)), width="stretch")
     with right:
         with st.container(border=True):
             st.markdown("**Clusters over time** · fix events per day")
-            st.plotly_chart(analyzer.plot_cluster_calendar(device_id), width="stretch")
+            st.plotly_chart(style_cluster_traces(analyzer.plot_cluster_calendar(device_id)), width="stretch")
         with st.container(border=True):
             st.markdown("**Distance by hour of day**")
-            st.plotly_chart(analyzer.plot_commuter_time_of_day_scatter(device_id), width="stretch")
+            by_hour = style_cluster_traces(analyzer.plot_commuter_time_of_day_scatter(device_id))
+            st.plotly_chart(by_hour.update_layout(margin=dict(l=70)), width="stretch")
 
     with st.container(border=True):
         st.markdown(f"**Distance from {reference} over time**")

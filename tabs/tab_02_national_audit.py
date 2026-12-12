@@ -7,6 +7,9 @@ facility in the inspector tab. Actions are shown as research statistics;
 the dashboard does not export corrections.
 """
 
+from typing import Iterable, Tuple
+
+import pandas as pd
 import streamlit as st
 
 from src.spatial_intelligence.facility_validator import FacilityValidator
@@ -50,10 +53,19 @@ def _open_selected_facility() -> None:
         open_facility(ids[row])
 
 
-def _metric_row(items) -> None:
-    with st.container(horizontal=True):
-        for label, value, help_text in items:
-            st.metric(label, value, help=help_text, border=True)
+ROW_PX = 35
+
+
+def _table(label: str, value: str, rows: Iterable[Tuple[str, str]]) -> None:
+    """A compact key-value table: labels on the left, figures already formatted as text on the right."""
+    frame = pd.DataFrame(list(rows), columns=[label, value])
+    st.dataframe(
+        frame,
+        hide_index=True,
+        width="stretch",
+        height=ROW_PX * (len(frame) + 1) + 3,
+        column_config={value: st.column_config.TextColumn(value, alignment="right")},
+    )
 
 
 def render_tab_national_audit(validator: FacilityValidator) -> None:
@@ -65,79 +77,102 @@ def render_tab_national_audit(validator: FacilityValidator) -> None:
         return
 
     def share(count: int) -> str:
-        return f"{count / total:.0%} of {total}"
+        return f"{count / total:.1%}"
 
-    st.markdown(f"**Recommended actions** · research statistics, [Track 1 rules]({DOCS['track1']})")
-    _metric_row(
-        [
-            ("Submit correction", summary["submit_correction"], "MISMATCH, HIGH confidence, two or more devices."),
-            ("Field verify", summary["field_verify"], "Mismatch or ambiguous cases below the submit bar."),
-            ("Await data", summary["await_data"], "Insufficient, unstable, or LOW confidence."),
-            ("No action", summary["no_action"], "Verified facilities."),
-        ]
-    )
+    def counted(label: str, key: str) -> Tuple[str, str]:
+        return (label, f"{summary[key]:,} ({share(summary[key])})")
 
-    st.markdown("**Track 1: location truth**")
-    _metric_row(
-        [
-            (FLAG_LABELS[flag], summary[key], share(summary[key]))
-            for flag, key in (
-                ("VERIFIED_ACCURATE", "verified_accurate"),
-                ("CAMPUS_DISPERSION", "campus_dispersion"),
-                ("GOVT_PIN_MISMATCH", "govt_pin_mismatch"),
-                ("AMBIGUOUS_MULTI_CLUSTER", "ambiguous_multi_cluster"),
-                ("UNSTABLE_MOBILE_ONLY", "unstable_mobile_only"),
-                ("NO_GOVT_PIN_AVAILABLE", "no_govt_pin_available"),
-                ("INSUFFICIENT_DATA", "insufficient_data"),
-            )
-        ]
+    st.markdown(
+        f"**Recommended actions** · research statistics on {total:,} facilities, [Track 1 rules]({DOCS['track1']})"
     )
-    _metric_row(
-        [
-            ("HIGH confidence", summary["confidence_high"], share(summary["confidence_high"])),
-            ("MEDIUM confidence", summary["confidence_medium"], share(summary["confidence_medium"])),
-            ("LOW confidence", summary["confidence_low"], share(summary["confidence_low"])),
-            (
-                "Strategy agreement",
-                f"{summary['strategy_agreement_pct']}%",
-                f"Facilities where every anchor strategy picked the same cluster. [Strategies]({DOCS['strategies']})",
-            ),
-            (
-                "Resolved by name match",
-                summary["resolved_by_name_match"],
-                "Strategies disagreed and exactly one candidate's SSID matched the registry name.",
-            ),
-        ]
-    )
+    actions = [
+        ("Submit correction", "submit_correction", "MISMATCH, HIGH confidence, two or more devices."),
+        ("Field verify", "field_verify", "Mismatch or ambiguous cases below the submit bar."),
+        ("Await data", "await_data", "Insufficient, unstable, or LOW confidence."),
+        ("No action", "no_action", "Verified facilities."),
+    ]
+    for column, (label, key, help_text) in zip(st.columns(len(actions)), actions):
+        column.metric(
+            label,
+            f"{summary[key]:,}",
+            delta=f"{share(summary[key])} of facilities",
+            delta_color="off",
+            delta_arrow="off",
+            help=help_text,
+            border=True,
+        )
 
-    st.markdown(f"**Track 2: hardware integrity** · [rules]({DOCS['track2']})")
-    _metric_row(
-        [
-            (
-                "Stationary-anchored",
-                f"{summary['stationary_pct']}%",
-                f"{summary['stationary_facilities']} facilities with a STATIONARY device in the scoring cluster.",
-            ),
-            ("Coherence penalty", summary["coherence_penalised"], "Facilities whose supported clusters are far enough apart to reduce the hardware score."),
-            ("BSSID spatial split", summary["bssid_spatial_splits"], share(summary["bssid_spatial_splits"])),
-            ("Hotspot-tethered", summary["hotspot_tethered_facilities"], share(summary["hotspot_tethered_facilities"])),
-            ("Commuter device in anchor", summary["commuter_device_facilities"], share(summary["commuter_device_facilities"])),
-            ("Relocated device", summary["relocated_device_facilities"], share(summary["relocated_device_facilities"])),
-        ]
-    )
-
-    st.markdown(f"**Track 3: entity attribution** · [rules]({DOCS['track3']})")
-    _metric_row(
-        [
-            ("Consistent", summary["attribution_consistent"], share(summary["attribution_consistent"])),
-            (
-                "Other entity nearby",
-                summary["other_entity_nearby"],
-                f"Another facility's pin within {validator.config.other_entity_radius_m:g} m of the anchor.",
-            ),
-            ("Unresolved", summary["attribution_unresolved"], share(summary["attribution_unresolved"])),
-        ]
-    )
+    one, two, three = st.columns(3)
+    with one.container(border=True, height="stretch"):
+        st.markdown(f"**Track 1: location truth** · [rules]({DOCS['track1']})")
+        _table(
+            "Flag",
+            "Facilities",
+            [
+                counted(FLAG_LABELS[flag], key)
+                for flag, key in (
+                    ("VERIFIED_ACCURATE", "verified_accurate"),
+                    ("CAMPUS_DISPERSION", "campus_dispersion"),
+                    ("GOVT_PIN_MISMATCH", "govt_pin_mismatch"),
+                    ("AMBIGUOUS_MULTI_CLUSTER", "ambiguous_multi_cluster"),
+                    ("UNSTABLE_MOBILE_ONLY", "unstable_mobile_only"),
+                    ("NO_GOVT_PIN_AVAILABLE", "no_govt_pin_available"),
+                    ("INSUFFICIENT_DATA", "insufficient_data"),
+                )
+            ],
+        )
+        _table(
+            "Confidence",
+            "Facilities",
+            [counted("High", "confidence_high"), counted("Medium", "confidence_medium"), counted("Low", "confidence_low")],
+        )
+        _table(
+            "Anchor",
+            "Value",
+            [
+                ("Strategy agreement", f"{summary['strategy_agreement_pct']}%"),
+                ("Resolved by name match", f"{summary['resolved_by_name_match']:,}"),
+            ],
+        )
+        st.caption(
+            "Strategy agreement: facilities where every anchor strategy picked the same cluster "
+            f"([strategies]({DOCS['strategies']})). Resolved by name match: the strategies disagreed and exactly "
+            "one candidate's SSID matched the registry name."
+        )
+    with two.container(border=True, height="stretch"):
+        st.markdown(f"**Track 2: hardware integrity** · [rules]({DOCS['track2']})")
+        _table(
+            "Signal",
+            "Facilities",
+            [
+                ("Stationary-anchored", f"{summary['stationary_facilities']:,} ({summary['stationary_pct']}%)"),
+                counted("Coherence penalty", "coherence_penalised"),
+                counted("BSSID spatial split", "bssid_spatial_splits"),
+                counted("Hotspot-tethered", "hotspot_tethered_facilities"),
+                counted("Commuter in anchor", "commuter_device_facilities"),
+                counted("Relocated device", "relocated_device_facilities"),
+            ],
+        )
+        st.caption(
+            "Stationary-anchored: a STATIONARY device in the scoring cluster. Coherence penalty: supported "
+            "clusters far enough apart to reduce the hardware score. Commuter in anchor: a COMMUTER device "
+            "contributes to the anchor cluster."
+        )
+    with three.container(border=True, height="stretch"):
+        st.markdown(f"**Track 3: entity attribution** · [rules]({DOCS['track3']})")
+        _table(
+            "Attribution",
+            "Facilities",
+            [
+                counted("Consistent", "attribution_consistent"),
+                counted("Other entity nearby", "other_entity_nearby"),
+                counted("Unresolved", "attribution_unresolved"),
+            ],
+        )
+        st.caption(
+            f"Other entity nearby: another facility's pin within {validator.config.other_entity_radius_m:g} m "
+            "of the anchor."
+        )
 
     left, right = st.columns([3, 2])
     with left.container(border=True):

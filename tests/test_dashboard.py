@@ -24,6 +24,7 @@ COUNTRY = "QQA"
 OTHER_COUNTRY = "QQB"
 BUILD_ID = "20261210T171500Z-abc1234"
 DATA_AS_OF = "2026-12-10T17:15:00Z"
+DATA_AS_OF_READABLE = "10 Dec 2026, 17:15 UTC"
 SNAPSHOT_ONLY_SCHOOL = "SCH_X"
 JUNE = (date(2026, 6, 1), date(2026, 6, 30))
 
@@ -192,15 +193,30 @@ def _main_markdown(at: AppTest) -> str:
     return "\n".join(m.value for m in at.main.markdown)
 
 
+ACTION_CARDS = ["Submit correction", "Field verify", "Await data", "No action"]
+
+
 def _render_every_tab(at: AppTest) -> None:
     _assert_clean(at)
     assert any(COUNTRY in t.value for t in at.title)
     assert "Fix events" in _metric_labels(at)
+    assert {"**Scale**", "**Signal quality**"} <= {c.value for c in at.main.caption}
 
     at.session_state[TAB_KEY] = TAB_AUDIT
     at.run()
     _assert_clean(at)
-    assert {"Submit correction", "Strategy agreement", "Other entity nearby"} <= _metric_labels(at)
+    assert [m.label for m in at.metric] == ACTION_CARDS
+    assert all("of facilities" in (m.delta or "") for m in at.metric)
+    headers = _main_markdown(at)
+    for text in ("Track 1: location truth", "Track 2: hardware integrity", "Track 3: entity attribution"):
+        assert text in headers, text
+    panel_rows = {row[0]: row[1] for table in at.dataframe[:5] for row in table.value.itertuples(index=False)}
+    for label in ("Verified", "High", "Medium", "Low", "Strategy agreement", "Resolved by name match",
+                  "Stationary-anchored", "Coherence penalty", "BSSID spatial split", "Hotspot-tethered",
+                  "Commuter in anchor", "Relocated device", "Consistent", "Other entity nearby", "Unresolved"):
+        assert label in panel_rows, label
+    assert len(panel_rows) == 21
+    assert "HIGH confidence" not in panel_rows
 
     at.session_state[FACILITY_KEY] = "SCH_C"
     at.session_state[TAB_KEY] = TAB_FACILITY
@@ -208,12 +224,19 @@ def _render_every_tab(at: AppTest) -> None:
     _assert_clean(at)
     assert any("BSSID spatial split" in w.value for w in at.warning)
     assert "Hardware score" in _metric_labels(at)
-    assert _metric_value(at, "Pins") == "entity pins"
+    assert "Pins" not in _metric_labels(at)
+    assert any("Pin layer: entity pins" in c.value for c in at.main.caption)
+    assert not any(" 1 devices" in c.value for c in at.main.caption)
 
     at.session_state[TAB_KEY] = TAB_DEVICE
     at.run()
     _assert_clean(at)
     assert {"Evidence days", "Transitions", "Inside geofence"} <= _metric_labels(at)
+    assert _metric_value(at, "Noise share").count(".") == 1
+    assert _metric_value(at, "Inside geofence").count(".") == 1
+    device = at.selectbox(key="selected_device")
+    assert all(" days · " in label or " day · " in label for label in device.options)
+    assert not device.options[0].startswith("DEV_")
 
 
 # -------------------------------------------------------------------
@@ -366,9 +389,10 @@ def test_opening_a_country_shows_the_build_and_waits_for_run(tmp_path, monkeypat
     assert not at.tabs
     assert any("not run" in i.value.lower() for i in at.info)
     banner = _sidebar_text(at)
-    assert DATA_AS_OF in banner
+    assert DATA_AS_OF_READABLE in banner
     assert BUILD_ID in banner
     assert "Not run yet" in banner
+    assert "Facility inspector and Device mobility" in banner
 
 
 def test_every_tab_renders_after_run_without_a_delta_client(audit, delta_calls):
@@ -379,8 +403,10 @@ def test_every_tab_renders_after_run_without_a_delta_client(audit, delta_calls):
 def test_banner_shows_the_build_and_track_3_reads_its_pins_snapshot(audit):
     _assert_clean(audit)
     banner = _sidebar_text(audit)
-    assert DATA_AS_OF in banner
+    assert DATA_AS_OF_READABLE in banner
+    assert DATA_AS_OF not in banner
     assert BUILD_ID in banner
+    assert "Audited:" not in banner
     assert "Without a pin (whole build): schools 0 · rows 0" in banner
     assert "Pins snapshot of this build (4 pins)" in banner
     assert "Filtered slice" not in _main_markdown(audit)
@@ -410,7 +436,7 @@ def test_a_staged_change_shows_pending_until_run(audit):
 
 
 def test_a_narrowed_run_shows_the_filtered_slice_badge(audit):
-    whole = next(c.value for c in audit.sidebar.caption if c.value.startswith("Audited:"))
+    whole = next(c.value for c in audit.sidebar.caption if c.value.startswith("Build:"))
 
     audit.date_input(key="staged_dates").set_value(JUNE)
     audit.run()
@@ -420,7 +446,7 @@ def test_a_narrowed_run_shows_the_filtered_slice_badge(audit):
     assert "Filtered slice" in _main_markdown(audit)
     assert "Pending changes" not in _sidebar_text(audit)
     sliced = next(c.value for c in audit.sidebar.caption if c.value.startswith("Audited:"))
-    assert sliced != whole
+    assert sliced.split("Audited: ")[1].split(" rows")[0] != whole.split("Build: ")[1].split(" rows")[0]
     _render_every_tab(audit)
 
 
@@ -471,6 +497,110 @@ def test_geofence_slider_only_changes_device_audit(audit):
     _assert_clean(audit)
     assert "within 50 m" in _device_metric(audit, "Inside geofence")
     assert [c.value for c in audit.sidebar.caption if "Audit built" in c.value] == build
+
+
+# -------------------------------------------------------------------
+# Display helpers
+# -------------------------------------------------------------------
+def test_plural_counts_one_and_many():
+    from tabs.common import plural
+
+    assert plural(1, "device") == "1 device"
+    assert plural(2, "device") == "2 devices"
+    assert plural(1_200, "device-day") == "1,200 device-days"
+
+
+def test_short_ids_lengthen_only_until_unique():
+    from tabs.common import short_ids
+
+    assert short_ids(["abcdef0123", "99999999zz"]) == {"abcdef0123": "abcdef01", "99999999zz": "99999999"}
+    assert short_ids(["abcdefgh-1", "abcdefgh-2"]) == {"abcdefgh-1": "abcdefgh-1", "abcdefgh-2": "abcdefgh-2"}
+    assert short_ids(["short"]) == {"short": "short"}
+
+
+def test_category_label_is_sentence_case():
+    from tabs.common import category_label
+
+    assert category_label("HIGH_MOBILITY") == "High mobility"
+    assert category_label("HIGH") == "High"
+
+
+def test_accuracy_ecdf_labels_sit_inside_the_plot_with_metre_ticks():
+    import plotly.express as px
+
+    from src.spatial_intelligence.plot_utils import add_log_x_vline
+    from tabs.common import style_accuracy_ecdf
+
+    fig = px.ecdf(pd.DataFrame({"accuracy_m": [10.0, 20.0, 80.0, 300.0]}), x="accuracy_m", log_x=True)
+    add_log_x_vline(fig, 10, "full points (10 m)")
+    add_log_x_vline(fig, 100, "zero points (100 m)")
+
+    style_accuracy_ecdf(fig)
+
+    assert all(a.y < 1 and a.yanchor == "top" for a in fig.layout.annotations)
+    assert [a.text for a in fig.layout.annotations] == ["full points (10 m)", "zero points (100 m)"]
+    ticks = dict(zip(fig.layout.xaxis.tickvals, fig.layout.xaxis.ticktext))
+    assert {10: "10 m", 20: "20 m", 50: "50 m", 100: "100 m", 200: "200 m"}.items() <= ticks.items()
+
+
+def test_daily_coverage_devices_axis_starts_at_zero_with_whole_ticks():
+    import plotly.graph_objects as go
+
+    from tabs.common import style_daily_coverage
+
+    fig = go.Figure([go.Bar(name="Fix events", y=[5, 9]), go.Scatter(name="Active devices", y=[1, 3], yaxis="y2")])
+    fig.update_layout(yaxis2=dict(overlaying="y", side="right"))
+
+    style_daily_coverage(fig)
+
+    axis = fig.layout.yaxis2
+    assert axis.rangemode == "tozero"
+    assert axis.tick0 == 0 and axis.dtick >= 1 and float(axis.dtick).is_integer()
+    assert fig.layout.yaxis.rangemode == "tozero"
+    assert fig.data[1].line.color != fig.data[0].marker.color
+
+
+def test_cluster_traces_give_noise_and_the_dominant_cluster_their_own_colours():
+    import plotly.graph_objects as go
+
+    from src.spatial_intelligence.palette import NOISE_COLOR
+    from tabs.common import style_cluster_traces
+
+    def figure(*names):
+        fig = go.Figure([go.Scatter(name=name) for name in names])
+        fig.update_layout(legend_title_text="cluster_label")
+        return style_cluster_traces(fig)
+
+    fig = figure("Cluster 0 (dominant)", "Noise / Outlier", "Cluster 1", "Cluster 2 (unsupported)")
+    dominant, noise, one, two = (trace.marker.color for trace in fig.data)
+    assert noise == NOISE_COLOR
+    assert len({dominant, noise, one, two}) == 4
+    assert fig.layout.legend.title.text == ""
+    reordered = figure("Cluster 2 (unsupported)", "Cluster 1")
+    assert [t.marker.color for t in reordered.data] == [two, one]
+
+
+def test_facility_map_view_fits_the_anchor_pin_and_ring():
+    import plotly.graph_objects as go
+
+    from tabs.common import fit_facility_map
+
+    def figure(pin_lat):
+        return go.Figure(
+            [
+                go.Scattermap(name="Facility anchor", lat=[10.0], lon=[20.0]),
+                go.Scattermap(name="Official pin", lat=[pin_lat], lon=[20.0]),
+                go.Scattermap(name="Geofence (200 m)", lat=[9.998, 10.002], lon=[19.998, 20.002]),
+                go.Scattermap(name="Cluster 0", lat=[12.0], lon=[22.0]),
+            ]
+        )
+
+    near, far = fit_facility_map(figure(10.001)), fit_facility_map(figure(10.1))
+
+    assert near.layout.map.center.lat == pytest.approx(10.0, abs=0.001)
+    assert far.layout.map.center.lat == pytest.approx((9.998 + 10.1) / 2)
+    assert near.layout.map.zoom > far.layout.map.zoom
+    assert near.layout.legend.orientation == "h"
 
 
 # -------------------------------------------------------------------

@@ -12,7 +12,15 @@ from typing import Any, Dict, Optional, Tuple
 import streamlit as st
 
 from src.spatial_intelligence.config import DEFAULT_CONFIG, KNOWN_STRATEGIES
-from src.utils.dashboard_data import BuildFacets, SliceKey, slice_key, slice_problem, slice_rows
+from src.utils.dashboard_data import (
+    BuildFacets,
+    SliceKey,
+    country_label,
+    format_data_as_of,
+    slice_key,
+    slice_problem,
+    slice_rows,
+)
 from src.utils.ledger_store import Build, LedgerNotFoundError, list_countries, resolve_ledger
 from tabs.common import DOCS, TAB_AUDIT, TAB_DEVICE, TAB_FACILITY, TAB_GOVERNANCE, TAB_KEY
 from tabs.tab_01_governance import render_tab_governance
@@ -172,7 +180,7 @@ def _staged_panel(build: Build, facets: BuildFacets, active_slice: SliceKey, ove
         st.rerun()
 
 
-def _dataset_panel(build: Build, facets: BuildFacets, engine: Optional[Dict[str, Any]]) -> None:
+def _dataset_panel(build: Build, facets: BuildFacets, engine: Optional[Dict[str, Any]], sliced: bool) -> None:
     manifest = build.manifest
     warnings = manifest["warnings"]
     with st.container(border=True):
@@ -181,9 +189,10 @@ def _dataset_panel(build: Build, facets: BuildFacets, engine: Optional[Dict[str,
             f"Build: {facets.rows:,} rows · {facets.schools:,} facilities · {facets.devices:,} devices  \n"
             f"{facets.min_date} to {facets.max_date} (local dates)"
         )
-        if engine is not None:
+        if engine is not None and sliced:
             st.caption(f"Audited: {engine['rows']:,} rows · {engine['schools']:,} facilities · {engine['devices']:,} devices")
-        st.caption(f"Data as of {manifest['data_as_of']} (UTC) · build `{build.build_id}`")
+        data_as_of = format_data_as_of(manifest["data_as_of"], manifest["data_as_of"])
+        st.caption(f"Data as of {data_as_of} · build `{build.build_id}`")
         pins_label = engine["pins_label"] if engine else f"Pins snapshot of this build ({manifest['pins']['rows']:,} pins)"
         st.caption(f"Official pins: {pins_label}")
         st.caption(
@@ -204,6 +213,7 @@ with st.sidebar:
         country = st.selectbox(
             "Country",
             options=list_countries(),
+            format_func=lambda iso3: country_label(iso3, cached=False),
             key=COUNTRY_PARAM,
             bind="query-params",
             help="Countries with a readable LATEST build under the ledger directory.",
@@ -245,24 +255,27 @@ if engine is not None:
 
 with st.sidebar:
     _staged_panel(build, facets, active_slice, overrides, engine is not None)
-    geofence_radius = st.slider(
-        "Device geofence radius (m)",
-        min_value=50,
-        max_value=1000,
-        value=int(DEFAULT_CONFIG.geofence_radius_m),
-        step=25,
-        key=GEOFENCE_KEY,
-        persist_state="session",
-        help=f"Device mobility audit only; does not change facility flags. [Geofence audit]({DOCS['geofence']})",
-    )
-    _dataset_panel(build, facets, engine)
+    with st.container(border=True):
+        st.markdown("**Device geofence**")
+        st.caption("Live: changes only the Facility inspector and Device mobility tabs, without rebuilding the audit.")
+        geofence_radius = st.slider(
+            "Radius (m)",
+            min_value=50,
+            max_value=1000,
+            value=int(DEFAULT_CONFIG.geofence_radius_m),
+            step=25,
+            key=GEOFENCE_KEY,
+            persist_state="session",
+            help=f"Device mobility audit only; does not change facility flags. [Geofence audit]({DOCS['geofence']})",
+        )
+    _dataset_panel(build, facets, engine, sliced=active_slice is not None)
 
 # -------------------------------------------------------------------
 # Header and tabs
 # -------------------------------------------------------------------
 config = DEFAULT_CONFIG.with_overrides(**dict(overrides))
 with st.container(horizontal=True, vertical_alignment="center"):
-    st.title(f"{country} spatial audit", anchor=False)
+    st.title(f"{country_label(country, cached=False)} spatial audit", anchor=False)
     st.space("stretch")
     st.markdown(
         f":blue-badge[Methodology v{config.methodology_version}] "

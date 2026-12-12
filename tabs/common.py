@@ -4,10 +4,14 @@ Purpose: Shared labels, colours, documentation links and table formats for
          the dashboard tabs.
 """
 
-from typing import Iterable, Optional
+import math
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
+
+from src.spatial_intelligence.palette import NOISE_COLOR
 
 DOCS_BASE = "https://unicef.github.io/gigameter-research/latest/"
 DOCS = {
@@ -133,3 +137,122 @@ def score_column(label: str, help: Optional[str] = None):
 
 def list_column(label: str, help: Optional[str] = None):
     return st.column_config.ListColumn(label, help=help)
+
+
+# -------------------------------------------------------------------
+# Labels
+# -------------------------------------------------------------------
+def plural(count: int, noun: str) -> str:
+    """`1 device`, `2 devices`."""
+    return f"{count:,} {noun}" + ("" if count == 1 else "s")
+
+
+def category_label(value: str) -> str:
+    """A methodology category in sentence case: `HIGH_MOBILITY` reads `High mobility`."""
+    return str(value).replace("_", " ").capitalize()
+
+
+def short_ids(ids: Sequence[str], min_length: int = 8) -> Dict[str, str]:
+    """Each ID's prefix: `min_length` characters, longer only as far as needed to keep the prefixes unique."""
+    ids = list(dict.fromkeys(str(i) for i in ids))
+    longest = max((len(i) for i in ids), default=min_length)
+    for length in range(min_length, longest + 1):
+        prefixes = {i: i[:length] for i in ids}
+        if len(set(prefixes.values())) == len(ids):
+            return prefixes
+    return {i: i for i in ids}
+
+
+# -------------------------------------------------------------------
+# Chart styling: layout only, on figures the methodology classes return
+# -------------------------------------------------------------------
+LOG_METRE_TICKS = (5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000)
+DEVICES_LINE_COLOR = "#ef6c00"
+DOMINANT_CLUSTER_COLOR = "#1565c0"
+# No blue or grey, so no cluster reads as the dominant cluster or as noise.
+OTHER_CLUSTER_COLORS = ("#ef6c00", "#6a1b9a", "#00897b", "#c2185b", "#8d6e63", "#afb42b")
+NOISE_TRACE = "Noise / Outlier"
+MAP_TILE_PX = 512
+FACILITY_MAP_FOCUS = ("Facility anchor", "Official pin", "Geofence")
+
+
+def style_accuracy_ecdf(fig: go.Figure) -> go.Figure:
+    """Scoring-bound labels inside the plot, and the log axis ticked in metres."""
+    for annotation in fig.layout.annotations:
+        annotation.update(y=0.98, yanchor="top", xshift=4)
+    fig.update_xaxes(tickvals=list(LOG_METRE_TICKS), ticktext=[f"{v:,} m" for v in LOG_METRE_TICKS])
+    return fig
+
+
+def style_daily_coverage(fig: go.Figure) -> go.Figure:
+    """Both axes from zero, whole device counts on the right axis, and a line that stands out from the bars."""
+    devices = [trace for trace in fig.data if trace.name == "Active devices"]
+    peak = max((max(trace.y) for trace in devices if trace.y is not None and len(trace.y)), default=1)
+    fig.update_layout(
+        yaxis=dict(rangemode="tozero"),
+        yaxis2=dict(rangemode="tozero", tick0=0, dtick=max(1, math.ceil(peak / 5)), tickformat="d"),
+    )
+    for trace in devices:
+        trace.line.color = DEVICES_LINE_COLOR
+    return fig
+
+
+def _cluster_number(name: str) -> int:
+    digits = "".join(c for c in name.split("(")[0] if c.isdigit())
+    return int(digits) if digits else -1
+
+
+def style_cluster_traces(fig: go.Figure) -> go.Figure:
+    """
+    Grey for noise, one fixed colour for the dominant cluster, and a colour
+    per other cluster taken from its number, so a cluster looks the same on
+    every chart of a device. Traces that are not clusters keep their colour.
+    The raw legend title is removed.
+    """
+    for trace in fig.data:
+        name = trace.name or ""
+        if name == NOISE_TRACE:
+            trace.marker.color = NOISE_COLOR
+        elif name.endswith("(dominant)"):
+            trace.marker.color = DOMINANT_CLUSTER_COLOR
+        elif name.startswith("Cluster "):
+            trace.marker.color = OTHER_CLUSTER_COLORS[_cluster_number(name) % len(OTHER_CLUSTER_COLORS)]
+    fig.update_layout(legend_title_text="")
+    return fig
+
+
+def _mercator_y(lat: float) -> float:
+    return math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+
+
+def fit_facility_map(fig: go.Figure, *, width_px: int = 440, height_px: int = 440, padding: float = 0.2) -> go.Figure:
+    """
+    Centre and zoom the facility map on the anchor, the official pin, and the
+    geofence ring, with `padding` on each side, and put the legend under the
+    map so it covers none of them. Other traces, such as fix events far away,
+    stay on the map but do not set the view. `width_px` is the narrowest the
+    map column gets on a desktop screen, so wider screens only add margin.
+    """
+    lats: List[float] = []
+    lons: List[float] = []
+    for trace in fig.data:
+        if trace.name and trace.name.startswith(FACILITY_MAP_FOCUS):
+            lats += [v for v in trace.lat if v is not None and not pd.isna(v)]
+            lons += [v for v in trace.lon if v is not None and not pd.isna(v)]
+    fig.update_layout(
+        height=height_px,
+        legend=dict(orientation="h", yanchor="top", y=-0.01, xanchor="left", x=0),
+        margin=dict(b=0),
+    )
+    if not lats:
+        return fig
+    lon_span = (max(lons) - min(lons)) * (1 + 2 * padding)
+    y_span = (_mercator_y(max(lats)) - _mercator_y(min(lats))) * (1 + 2 * padding)
+    zooms = []
+    if lon_span > 0:
+        zooms.append(math.log2(width_px * 360 / (MAP_TILE_PX * lon_span)))
+    if y_span > 0:
+        zooms.append(math.log2(height_px * 2 * math.pi / (MAP_TILE_PX * y_span)))
+    center = dict(lat=(max(lats) + min(lats)) / 2, lon=(max(lons) + min(lons)) / 2)
+    fig.update_layout(map=dict(center=center, zoom=min(zooms + [17]) if zooms else 15))
+    return fig
