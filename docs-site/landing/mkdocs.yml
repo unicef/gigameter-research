@@ -26,3 +26,4 @@ nav:
       - Offline-row test timestamp: adr/0015-test-timestamp-offline-synced-rows.md
       - Per-track documentation sites: adr/0016-per-track-documentation-sites.md
       - Ledger build pipeline: adr/0017-ledger-build-pipeline.md
+      - Dashboard index and audits: adr/0018-dashboard-index-and-run-gated-audits.md

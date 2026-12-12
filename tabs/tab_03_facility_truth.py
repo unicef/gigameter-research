@@ -24,9 +24,11 @@ from tabs.common import (
     badge,
     distance_column,
     facility_label,
+    fit_facility_map,
     fmt_m,
     open_device,
     pct_column,
+    plural,
     selected_row,
 )
 
@@ -126,7 +128,7 @@ def _notes(res: dict, validator: FacilityValidator) -> None:
         )
 
 
-def _track_cards(res: dict) -> None:
+def _track_cards(res: dict, pin_count: int) -> None:
     one, two, three = st.columns(3)
     with one.container(border=True, height="stretch"):
         st.markdown(f"**Track 1: location truth** · [rules]({DOCS['track1']})")
@@ -155,9 +157,10 @@ def _track_cards(res: dict) -> None:
             + " "
             + (":green-badge[SSID matches name]" if res["ssid_name_match"] else ":gray-badge[No SSID name match]")
         )
-        with st.container(horizontal=True):
-            st.metric("Nearest other pin", fmt_m(res["nearest_other_entity_distance_m"]))
-            st.metric("Pins", res["entity_pins_source"].replace("_", " "))
+        st.metric("Nearest other pin", fmt_m(res["nearest_other_entity_distance_m"]))
+        st.caption(
+            f":gray-badge[Pin layer: {res['entity_pins_source'].replace('_', ' ')}] {plural(pin_count, 'pin')} searched"
+        )
 
 
 def _strategy_panel(res: dict, clusters: pd.DataFrame) -> None:
@@ -182,18 +185,20 @@ def _strategy_panel(res: dict, clusters: pd.DataFrame) -> None:
             hide_index=True,
             width="stretch",
             column_config={
-                "strategy": "Strategy",
+                "strategy": st.column_config.TextColumn("Strategy"),
                 "cluster": st.column_config.NumberColumn("Cluster"),
-                "distance_to_pin": distance_column("Distance to pin"),
+                "distance_to_pin": distance_column("Distance to pin", help="Candidate cluster's distance to the official pin."),
                 "device_days": st.column_config.NumberColumn("Device-days"),
-                "name_match": st.column_config.CheckboxColumn("Name match"),
+                "name_match": st.column_config.CheckboxColumn(
+                    "Name match", help="An SSID in the cluster matches the registry name."
+                ),
                 "anchor": st.column_config.CheckboxColumn("Anchor"),
             },
         )
     st.markdown(
         f"Resolved by: `{res['anchor_resolved_by']}`  \n"
-        f"Agreement: {'yes' if res['strategy_agreement'] else 'no'} · "
-        f"anchor support {res['anchor_support_device_days']} device-days from {res['anchor_support_devices']} devices"
+        f"Agreement: {'yes' if res['strategy_agreement'] else 'no'} · anchor support "
+        f"{plural(res['anchor_support_device_days'], 'device-day')} from {plural(res['anchor_support_devices'], 'device')}"
     )
     if res["strategy_fallback_reason"]:
         st.caption(f"Fallbacks: {res['strategy_fallback_reason']}")
@@ -224,26 +229,27 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
 
     st.subheader(res["school_name"], anchor=False)
     st.caption(
-        f"`{school_id}` · {res['distinct_devices']} devices · {res['total_fix_events']:,} fix events · "
-        f"{res['facility_device_days']} device-days in the anchor window · config `{res['config_hash']}`"
+        f"`{school_id}` · {plural(res['distinct_devices'], 'device')} · {plural(res['total_fix_events'], 'fix event')} · "
+        f"{plural(res['facility_device_days'], 'device-day')} in the anchor window · config `{res['config_hash']}`"
     )
     _notes(res, validator)
-    _track_cards(res)
+    _track_cards(res, len(validator.entity_pins))
 
     clusters = validator.facility_cluster_table(school_id)
     left, right = st.columns([3, 2])
     with left.container(border=True):
         st.markdown(f"**Map** · fix events by [observation cluster]({DOCS['clusters']})")
-        st.plotly_chart(validator.plot_facility_map(school_id, geofence_radius_m=geofence_radius_m), width="stretch")
-    with right:
-        with st.container(border=True):
-            _strategy_panel(res, clusters)
-        with st.container(border=True):
-            score_label = (
-                f"cluster {res['score_cluster_id']}" if res["score_cluster_id"] is not None else "no cluster"
-            )
-            st.markdown(f"**Raw score breakdown** · {score_label} · [S_raw]({DOCS['raw_score']})")
-            st.plotly_chart(validator.plot_score_breakdown(school_id), width="stretch")
+        st.plotly_chart(
+            fit_facility_map(validator.plot_facility_map(school_id, geofence_radius_m=geofence_radius_m)),
+            width="stretch",
+        )
+    with right.container(border=True, height="stretch"):
+        score_label = f"cluster {res['score_cluster_id']}" if res["score_cluster_id"] is not None else "no cluster"
+        st.markdown(f"**Raw score breakdown** · {score_label} · [S_raw]({DOCS['raw_score']})")
+        st.plotly_chart(validator.plot_score_breakdown(school_id), width="stretch")
+
+    with st.container(border=True):
+        _strategy_panel(res, clusters)
 
     with st.container(border=True):
         st.markdown("**Evidence over time** · fix events per day and cluster")

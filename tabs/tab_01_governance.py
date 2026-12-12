@@ -10,7 +10,7 @@ import plotly.express as px
 import streamlit as st
 
 from src.spatial_intelligence.facility_validator import FacilityValidator
-from tabs.common import DOCS, distance_column
+from tabs.common import DOCS, distance_column, style_accuracy_ecdf, style_daily_coverage
 
 LEDGER_COLUMNS = {
     "school_id_giga": st.column_config.TextColumn("Facility ID"),
@@ -41,6 +41,7 @@ def render_tab_governance(validator: FacilityValidator) -> None:
         "consecutive rows with the same coordinates and network collapse into one."
     )
 
+    st.caption("**Scale**")
     with st.container(horizontal=True):
         st.metric("Ledger rows", f"{gov['total_records']:,}", border=True)
         st.metric(
@@ -58,6 +59,7 @@ def render_tab_governance(validator: FacilityValidator) -> None:
         st.metric("Facilities", f"{gov['facilities']:,}", border=True)
         st.metric("Devices", f"{gov['devices']:,}", border=True)
 
+    st.caption("**Signal quality**")
     with st.container(horizontal=True):
         st.metric(
             "Median accuracy",
@@ -93,10 +95,10 @@ def render_tab_governance(validator: FacilityValidator) -> None:
     left, right = st.columns(2)
     with left.container(border=True):
         st.markdown("**Accuracy radius distribution**")
-        st.plotly_chart(profiler.plot_accuracy_ecdf(), width="stretch")
+        st.plotly_chart(style_accuracy_ecdf(profiler.plot_accuracy_ecdf()), width="stretch")
     with right.container(border=True):
         st.markdown("**Daily coverage**")
-        st.plotly_chart(profiler.plot_daily_coverage(), width="stretch")
+        st.plotly_chart(style_daily_coverage(profiler.plot_daily_coverage()), width="stretch")
 
     left, right = st.columns(2)
     with left.container(border=True):

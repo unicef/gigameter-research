@@ -22,3 +22,4 @@ An ADR records a decision that is hard to reverse, surprising without the contex
 | 0015 | [Test timestamp for offline-synced rows](0015-test-timestamp-offline-synced-rows.md) | Proposed | 2026-11-19 |
 | 0016 | [Per-track documentation sites and versions](0016-per-track-documentation-sites.md) | Proposed | 2026-11-21 |
 | 0017 | [Ledger build pipeline](0017-ledger-build-pipeline.md) | Proposed | 2026-12-11 |
+| 0018 | [Dashboard: country index and Run-gated audits](0018-dashboard-index-and-run-gated-audits.md) | Proposed | 2026-12-12 |

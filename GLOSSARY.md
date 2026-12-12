@@ -39,3 +39,13 @@ _Avoid_: dev build, partial build
 **month_utc**:
 A UTC calendar month used for coverage counts in a **Manifest**, never an analysis window. Analysis months are facility-local.
 _Avoid_: month, local month
+
+## Dashboard
+
+**Full-build audit**:
+The facility audit of every row in a **Build**, for one configuration.
+_Avoid_: national audit (a tab that can also show a **Slice**), default audit
+
+**Slice**:
+The rows of one **Build** between two facility-local dates (`local_date`), both included, and with chosen app versions, audited on their own. A **Slice** that narrows the **Build** is badged `Filtered slice`; one that covers every row is the **Full-build audit**.
+_Avoid_: window, filter, subset
