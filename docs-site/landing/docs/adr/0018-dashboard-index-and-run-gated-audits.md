@@ -22,13 +22,13 @@ Read only `LATEST`. There is no build picker in the app; a pinned build stays a 
 
 ### Country coverage index
 
-Read each country's `LATEST` manifest only; the page reads no ledger. Show a summary strip and one row per country: rows with coordinates, all rows, coordinate coverage, schools with coordinates and schools with any row for the peak month and the latest month, pins, the first and last `month_utc`, warning counts, `data_as_of`, `build_id`, and whether the country's full-build audit is cached for the session's configuration. Label every month as UTC.
+Read each country's `LATEST` manifest only; the page reads no ledger. Show `data_as_of` under the title, a summary strip, and one row per country: rows with coordinates, all rows, coordinate coverage, schools with coordinates and schools with any row for the peak month and the latest month, pins, the first and last `month_utc`, warning counts, `data_as_of`, `build_id`, and whether the country's full-build audit is cached for the session's configuration. Split the columns into three views, Overview, Data health, and Provenance, each narrow enough to read on a desktop screen without scrolling sideways. Overview sums up the warnings in one flag column. Label every month as UTC.
 
 Show schools for the peak and latest month, not a total: the manifest counts schools per month, so the distinct count over the whole build cannot be derived from it. Do not change the manifest schema for this.
 
 Treat every three-letter upper-case folder as a country. A folder whose `LATEST`, build, or manifest cannot be read, or whose manifest names another country or build, becomes a status row with the reason, listed in one warning above the table. Stop the page only when the root is missing or no country is readable. Do not validate manifests against the JSON Schema in the app: `jsonschema` is a development dependency.
 
-Open a country by selecting its row: the page switches to the audit with `?country=QQA`. Do not use link columns: a new browser tab is a new session and asks for the password again. The audit's country picker is bound to that query parameter, so the URL is a deep link.
+Open a country from the launcher above the table, a searchable list of readable countries that marks cached audits, or by selecting its row: either switches to the audit with `?country=QQA`. Do not use link columns: a new browser tab is a new session and asks for the password again. The audit's country picker is bound to that query parameter, so the URL is a deep link.
 
 ### Country audit
 

@@ -15,15 +15,17 @@ Usage:
 import json
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Collection, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
+import pycountry
 
 from src.utils.ledger_store import Build, LedgerNotFoundError, ledger_root, list_countries, resolve_ledger
 
 MISSING_VERSION = "(missing)"
 OK_STATUS = "OK"
+UNREADABLE_FLAG = "Unreadable"
 _COUNTRY_FOLDER = re.compile(r"^[A-Z]{3}$")
 
 SliceKey = Optional[Tuple[date, date, Tuple[str, ...]]]
@@ -174,9 +176,56 @@ def scan_countries(*, environ: Optional[Mapping[str, str]] = None) -> List[Count
     ]
 
 
+def warning_flags(figures: CountryFigures) -> List[str]:
+    """The kinds of manifest warning a build has, each named once, in a fixed order."""
+    kinds = [
+        ("Missing pins", figures.schools_without_pin > 0),
+        ("(0, 0) rows", figures.zero_zero_rows > 0),
+        ("Pin warnings", figures.pin_warnings > 0),
+        ("Row drop", (figures.rows_vs_previous or 0) < 0),
+    ]
+    return [name for name, present in kinds if present]
+
+
+def _flags(entry: "CountryEntry") -> str:
+    if entry.figures is None:
+        return UNREADABLE_FLAG
+    count = len(warning_flags(entry.figures))
+    return "" if count == 0 else f"{count} warning" + ("s" if count > 1 else "")
+
+
+def _span(figures: CountryFigures) -> str:
+    if figures.first_month == figures.last_month:
+        return figures.first_month
+    return f"{figures.first_month} to {figures.last_month}"
+
+
+def format_data_as_of(earliest: Optional[str], latest: Optional[str]) -> str:
+    """`data_as_of` as `10 Dec 2026, 17:15 UTC`, or a range when builds differ."""
+    if earliest is None or latest is None:
+        return "n/a"
+
+    def readable(value: str) -> str:
+        moment = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        return f"{moment.day} {moment:%b %Y, %H:%M} UTC"
+
+    return readable(earliest) if earliest == latest else f"{readable(earliest)} to {readable(latest)}"
+
+
+def country_label(iso3: str, *, cached: bool) -> str:
+    """The ISO3, its English name when pycountry knows the code, and a cached marker."""
+    country = pycountry.countries.get(alpha_3=iso3)
+    label = f"{iso3} · {country.name}" if country is not None else iso3
+    return f"{label} · cached" if cached else label
+
+
 def index_frame(entries: Sequence[CountryEntry], cached: Collection[str] = ()) -> pd.DataFrame:
     """
     The index table: one row per country, broken countries first, then by rows with coordinates.
+
+    Besides the manifest figures, it holds `pins_with_coords_pct` (schools
+    with coordinates in the latest UTC month over the pins snapshot),
+    `span_utc`, and `flags` (blank, a warning count, or UNREADABLE_FLAG).
 
     Args:
         entries: From `scan_countries`.
@@ -189,9 +238,14 @@ def index_frame(entries: Sequence[CountryEntry], cached: Collection[str] = ()) -
             "status": entry.problem or OK_STATUS,
             "build_id": entry.build.build_id if entry.build else None,
             "audit_cached": entry.iso3 in cached,
+            "flags": _flags(entry),
+            "span_utc": None,
+            "pins_with_coords_pct": None,
         }
         if entry.figures is not None:
             row.update(vars(entry.figures))
+            row["span_utc"] = _span(entry.figures)
+            row["pins_with_coords_pct"] = _pct(entry.figures.latest_schools_with_coords, entry.figures.pins)
         rows.append(row)
     frame = pd.DataFrame(rows)
     for column in CountryFigures.__dataclass_fields__:

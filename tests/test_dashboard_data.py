@@ -12,6 +12,8 @@ from src.utils.dashboard_data import (
     MISSING_VERSION,
     apply_slice,
     build_facets,
+    country_label,
+    format_data_as_of,
     index_frame,
     index_summary,
     scan_countries,
@@ -20,6 +22,7 @@ from src.utils.dashboard_data import (
     slice_problem,
     slice_rows,
     sort_versions,
+    warning_flags,
 )
 from src.utils.ledger_store import LedgerNotFoundError
 
@@ -175,6 +178,80 @@ def test_index_summary_adds_valid_countries_and_counts_problems(tmp_path):
     assert summary.coverage_pct == pytest.approx(30.0)
     assert summary.pins == 80
     assert (summary.data_as_of_min, summary.data_as_of_max) == ("2026-12-01T09:00:00Z", "2026-12-10T17:15:00Z")
+
+
+def _clean_warnings(**overrides) -> dict:
+    warnings = dict(_manifest("QQA")["warnings"])
+    warnings.update(schools_without_pin=0, rows_without_pin=0, null_device_id_rows=0, zero_zero_rows=0)
+    warnings.update(overrides)
+    return warnings
+
+
+def _clean_pins(**overrides) -> dict:
+    return {"rows": 40, "warnings": {"out_of_range": 0, "zero_zero": 0, **overrides}}
+
+
+def test_warning_flags_name_each_kind_of_warning_once(tmp_path):
+    _country(tmp_path, "QQA")
+    _country(tmp_path, "QQB", manifest=_manifest("QQB", warnings=_clean_warnings(null_device_id_rows=10), pins=_clean_pins()))
+
+    entries = _by_iso3(scan_countries(environ=_environ(tmp_path)))
+
+    assert warning_flags(entries["QQA"].figures) == ["Missing pins", "(0, 0) rows", "Pin warnings"]
+    assert warning_flags(entries["QQB"].figures) == []
+
+
+def test_a_drop_in_rows_is_a_warning_and_a_rise_is_not(tmp_path):
+    _country(tmp_path, "QQA", manifest=_manifest("QQA", warnings=_clean_warnings(rows_vs_previous=-5), pins=_clean_pins()))
+    _country(tmp_path, "QQB", manifest=_manifest("QQB", warnings=_clean_warnings(rows_vs_previous=5), pins=_clean_pins()))
+
+    entries = _by_iso3(scan_countries(environ=_environ(tmp_path)))
+
+    assert warning_flags(entries["QQA"].figures) == ["Row drop"]
+    assert warning_flags(entries["QQB"].figures) == []
+
+
+def test_index_frame_adds_the_overview_columns(tmp_path):
+    _country(tmp_path, "QQA")
+    _country(tmp_path, "QQB", manifest=_manifest("QQB", warnings=_clean_warnings(), pins=_clean_pins()))
+    fake_build(tmp_path, "QQC", BUILD)
+
+    frame = index_frame(scan_countries(environ=_environ(tmp_path))).set_index("iso3")
+
+    assert frame.loc["QQA", "pins_with_coords_pct"] == pytest.approx(22.5)
+    assert frame.loc["QQA", "span_utc"] == "2026-10 to 2026-11"
+    assert frame.loc["QQA", "flags"] == "3 warnings"
+    assert frame.loc["QQB", "flags"] == ""
+    assert frame.loc["QQC", "flags"] == "Unreadable"
+    assert pd.isna(frame.loc["QQC", "span_utc"])
+
+
+def test_pins_with_coords_is_none_without_pins(tmp_path):
+    _country(tmp_path, "QQA", manifest=_manifest("QQA", pins={"rows": 0, "warnings": {"out_of_range": 0, "zero_zero": 0}}))
+
+    frame = index_frame(scan_countries(environ=_environ(tmp_path)))
+
+    assert pd.isna(frame["pins_with_coords_pct"].item())
+
+
+def test_a_single_month_span_is_that_month(tmp_path):
+    months = [{"month_utc": "2026-11", "rows_total": 1, "rows_with_coords": 1, "schools_any": 1, "schools_with_coords": 1}]
+    _country(tmp_path, "QQA", manifest=_manifest("QQA", coverage_by_month=months))
+
+    assert index_frame(scan_countries(environ=_environ(tmp_path)))["span_utc"].item() == "2026-11"
+
+
+def test_data_as_of_reads_as_one_time_or_a_range():
+    assert format_data_as_of("2026-12-10T17:15:00Z", "2026-12-10T17:15:00Z") == "10 Dec 2026, 17:15 UTC"
+    assert format_data_as_of("2026-12-01T09:00:00Z", "2026-12-10T17:15:00Z") == (
+        "1 Dec 2026, 09:00 UTC to 10 Dec 2026, 17:15 UTC"
+    )
+    assert format_data_as_of(None, None) == "n/a"
+
+
+def test_country_label_marks_a_cached_audit_and_needs_no_name():
+    assert country_label("QQA", cached=False) == "QQA"
+    assert country_label("QQA", cached=True) == "QQA · cached"
 
 
 def test_selected_country_maps_a_table_row_to_its_iso3():

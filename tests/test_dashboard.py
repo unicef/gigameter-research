@@ -219,6 +219,31 @@ def _render_every_tab(at: AppTest) -> None:
 # -------------------------------------------------------------------
 # Country coverage index
 # -------------------------------------------------------------------
+OVERVIEW_COLUMNS = [
+    "iso3",
+    "audit_cached",
+    "coverage_pct",
+    "rows_with_coords",
+    "latest_schools_with_coords",
+    "pins",
+    "pins_with_coords_pct",
+    "span_utc",
+    "flags",
+]
+
+
+def _index(at: AppTest) -> pd.DataFrame:
+    (table,) = at.dataframe
+    return table.value
+
+
+def _show_view(at: AppTest, view: str) -> pd.DataFrame:
+    at.segmented_control(key="index_view").set_value(view)
+    at.run()
+    _assert_clean(at)
+    return _index(at)
+
+
 def test_the_index_lists_every_country_from_its_manifest(tmp_path, monkeypatch, delta_calls):
     _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
 
@@ -226,12 +251,46 @@ def test_the_index_lists_every_country_from_its_manifest(tmp_path, monkeypatch, 
 
     _assert_clean(at)
     assert any("Country coverage index" in t.value for t in at.title)
-    (table,) = at.dataframe
-    assert sorted(table.value["iso3"]) == [COUNTRY, OTHER_COUNTRY]
-    assert set(table.value["status"]) == {"OK"}
+    table = _index(at)
+    assert list(table.columns) == OVERVIEW_COLUMNS
+    assert sorted(table["iso3"]) == [COUNTRY, OTHER_COUNTRY]
+    assert set(table["flags"]) == {""}
+    assert [m.label for m in at.metric] == ["Countries", "Rows with coords", "Coord coverage", "Pins", "Audits cached"]
+    assert all(m.help for m in at.metric)
     assert _metric_value(at, "Countries") == "2"
+    assert _metric_value(at, "Audits cached") == "0 / 4"
+    assert any("Data as of 10 Dec 2026, 17:15 UTC" in c.value for c in at.caption)
     assert not at.tabs
     assert delta_calls == []
+
+
+def test_the_data_health_and_provenance_views_switch_columns(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
+    at = _start(tmp_path, monkeypatch)
+
+    health = _show_view(at, "Data health")
+    assert list(health.columns) == [
+        "iso3",
+        "status",
+        "null_device_id_rows",
+        "schools_without_pin",
+        "rows_without_pin",
+        "zero_zero_rows",
+        "pin_warnings",
+    ]
+    provenance = _show_view(at, "Provenance")
+    assert list(provenance.columns) == [
+        "iso3",
+        "rows_total",
+        "peak_schools_with_coords",
+        "peak_schools_any",
+        "latest_schools_any",
+        "rows_vs_previous",
+        "data_as_of",
+        "build_id",
+    ]
+    assert set(provenance["build_id"]) == {BUILD_ID}
+    assert list(_show_view(at, "Overview").columns) == OVERVIEW_COLUMNS
 
 
 def test_a_broken_latest_is_a_row_warning_and_the_index_still_renders(tmp_path, monkeypatch, delta_calls):
@@ -242,11 +301,41 @@ def test_a_broken_latest_is_a_row_warning_and_the_index_still_renders(tmp_path, 
 
     _assert_clean(at)
     assert any(OTHER_COUNTRY in w.value for w in at.warning)
-    (table,) = at.dataframe
-    statuses = dict(zip(table.value["iso3"], table.value["status"]))
+    assert _index(at)["iso3"].tolist() == [OTHER_COUNTRY, COUNTRY]
+    assert _index(at)["flags"].tolist() == ["Unreadable", ""]
+    assert _metric_value(at, "Countries") == "1"
+    assert at.selectbox(key="index_launcher").options == [COUNTRY]
+    statuses = dict(zip(*_show_view(at, "Data health")[["iso3", "status"]].T.values))
     assert statuses[COUNTRY] == "OK"
     assert "20261201T090000Z-abc1234" in statuses[OTHER_COUNTRY]
-    assert _metric_value(at, "Countries") == "1"
+
+
+def test_the_launcher_opens_the_chosen_country(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
+    at = _start(tmp_path, monkeypatch)
+    assert _button(at, "Open audit").disabled
+
+    at.selectbox(key="index_launcher").set_value(OTHER_COUNTRY)
+    at.run()
+    _button(at, "Open audit").click()
+    at.run()
+
+    _assert_clean(at)
+    assert any(f"{OTHER_COUNTRY} spatial audit" in t.value for t in at.title)
+    assert at.query_params["country"] == OTHER_COUNTRY
+
+
+def test_the_audit_page_without_a_country_shows_the_picker(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
+    at = _start(tmp_path, monkeypatch)
+
+    at.switch_page(AUDIT_PAGE)
+    at.run()
+
+    _assert_clean(at)
+    picker = at.selectbox(key="country")
+    assert picker.options == [COUNTRY, OTHER_COUNTRY]
+    assert any(f"{picker.value} spatial audit" in t.value for t in at.title)
 
 
 def test_no_builds_names_the_variable_and_the_resolved_path(tmp_path, monkeypatch, delta_calls):
@@ -359,8 +448,9 @@ def test_a_second_session_shows_a_cached_audit_without_run(audit, tmp_path, monk
 def test_the_index_marks_a_cached_audit(audit, tmp_path, monkeypatch):
     at = _start(tmp_path, monkeypatch)
 
-    (table,) = at.dataframe
-    assert dict(zip(table.value["iso3"], table.value["audit_cached"])) == {COUNTRY: True}
+    assert dict(zip(_index(at)["iso3"], _index(at)["audit_cached"])) == {COUNTRY: True}
+    assert _metric_value(at, "Audits cached") == "1 / 4"
+    assert at.selectbox(key="index_launcher").options == [f"{COUNTRY} · cached"]
 
 
 def _device_metric(at: AppTest, label: str) -> str:
