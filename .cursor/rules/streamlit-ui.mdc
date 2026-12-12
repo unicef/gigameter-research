@@ -1,19 +1,25 @@
 ---
-description: Streamlit UI rules. Tabs render only. Calculations stay in src. Builds resolve through ledger_store and load through TelemetryLoader and st.cache_data.
+description: Streamlit UI rules. Pages and tabs render only. Calculations stay in src. Builds resolve through ledger_store, load through TelemetryLoader and st.cache_data, and audits run on Run through AuditCache.
 alwaysApply: false
-globs: tabs/*.py,app.py
+globs: tabs/*.py,views/*.py,app.py
 ---
 
 # Streamlit UI
 
-Tabs only render. KPI and domain arithmetic stays in `src` and is called from the tab. Reuse the validator's existing profiler. Do not build a second one.
+Pages and tabs only render. KPI and domain arithmetic stays in `src` and is called from the page or tab. Index aggregation and ledger slicing live in `src/utils/dashboard_data.py`, and the audit cache in `src/utils/audit_cache.py`; both import no Streamlit and are unit-tested. Reuse the validator's existing profiler. Do not build a second one.
 
-A missing or invalid ledger shows an error and calls `st.stop()`. Do not substitute a file or fill coordinates.
+A missing or invalid ledger shows an error and calls `st.stop()`. Do not substitute a file or fill coordinates. On the country index, one unreadable country is a status row, not a stopped page.
 
-`app.py` owns page config, the sidebar, routing, and the build it reads. The ledger root is `GIGAMETER_LEDGER_DIR` (default `data/spatial_confidence_ledger` under the repository). Each `{ISO3}/` folder holds immutable `{build_id}/` folders, each with `ledger.parquet`, `pins.parquet`, and `manifest.json`, and a `LATEST` file naming the build to read. Resolve builds only through `src.utils.ledger_store` (`list_countries`, `resolve_ledger`), never by modification time or a hard-coded filename. Load the ledger as it is through `TelemetryLoader`, and key `st.cache_data` and `st.cache_resource` by `build_id`. Copy that pattern from `app.py`.
+`app.py` owns page config, the password gate, and `st.navigation`; the gate runs before navigation. The pages are files under `views/`, so `AppTest.switch_page` reaches them. Pages import shared loaders from `views/common.py`, never from `app.py`. The ledger root is `GIGAMETER_LEDGER_DIR` (default `data/spatial_confidence_ledger` under the repository). Each `{ISO3}/` folder holds immutable `{build_id}/` folders, each with `ledger.parquet`, `pins.parquet`, and `manifest.json`, and a `LATEST` file naming the build to read. Resolve builds only through `src.utils.ledger_store` (`list_countries`, `resolve_ledger`), never by modification time or a hard-coded filename. The app reads only `LATEST`; it has no build picker. Load the ledger as it is through `TelemetryLoader`, and key `st.cache_data` by path and `build_id`. Copy that pattern from `views/common.py`.
 
-Every track reads the build's own pins: Tracks 1 and 2 use the ledger's govt pins, and Track 3 takes the build's `pins.parquet` as `entity_pins`. The UI reads only the build and makes no Delta Sharing or database call, so fresh pins come from a new build ([ADR 0017](../../docs/adr/0017-ledger-build-pipeline.md)).
+The country index reads manifests only, never a ledger. Label `month_utc` counts as UTC months.
 
-The data banner shows the manifest's `data_as_of`, the `build_id`, and the counts of schools and rows without a pin.
+An audit runs only on Run, through the shared `AuditCache`: a full-build pool and a slice pool, so a slice never evicts a full-build audit. A cached audit is shown without Run. Key an audit by country, `build_id`, slice, and overrides, and store only that key in session state. Slices filter only on `local_date` and `app_version`, before `FacilityValidator`. Any slice that narrows the build shows the `Filtered slice` badge.
+
+The validator is shared by every session. Set the geofence radius only under the audit's geofence lock, around the tab that reads it.
+
+Every track reads the build's own pins: Tracks 1 and 2 use the ledger's govt pins, and Track 3 takes the build's `pins.parquet` as `entity_pins`. The UI reads only the build and makes no Delta Sharing or database call, so fresh pins come from a new build ([ADR 0017](../../docs/adr/0017-ledger-build-pipeline.md), [ADR 0018](../../docs/adr/0018-dashboard-index-and-run-gated-audits.md)).
+
+The data banner shows the manifest's `data_as_of`, the `build_id`, and the counts of schools and rows without a pin, labelled as whole-build counts.
 
 The dashboard is inspection-only.

@@ -31,7 +31,7 @@ The three answers are reported separately and never merged into one flag. The me
 | `src/spatial_intelligence/` | The spatial methodology: configuration, fix events, device mobility, facility anchors, and scoring |
 | `src/utils/` | Telemetry loading, local-time enrichment, the ledger build, and the ledger store |
 | `sql/` | Queries that build telemetry ledgers from the GigaMeter database |
-| `app.py`, `tabs/` | Streamlit research dashboard |
+| `app.py`, `views/`, `tabs/` | Streamlit research dashboard |
 | `scripts/` | Research tools, such as replaying two methodology versions on one build, and syncing builds to the dashboard host |
 | `tests/` | Test suite |
 | `docs/` | Documentation source (MkDocs) |
@@ -99,7 +99,12 @@ A ledger is one country's measurements with Wi-Fi coordinates, written by a [led
 streamlit run app.py
 ```
 
-The dashboard reads each country's `LATEST` build from `GIGAMETER_LEDGER_DIR` as it is, runs every track on that build's pins, and shows the build's `data_as_of`, `build_id`, and the schools and rows without a pin. It makes no Delta Sharing call. It has four tabs: ledger governance, national audit, facility inspector, and device mobility. It is built to inspect research results, not to act on them, so it has no export or correction features.
+The dashboard reads each country's `LATEST` build from `GIGAMETER_LEDGER_DIR` as it is, runs every track on that build's pins, and shows the build's `data_as_of`, `build_id`, and the schools and rows without a pin. It makes no Delta Sharing call. It has two pages:
+
+* **Country coverage index**: one row per country from its build manifest, with coverage, pins, warnings, and whether its audit is cached. Select a row to open the country.
+* **Country audit**: pick facility-local dates and app versions, then click **Run**. An uncached audit of the largest builds takes a few minutes; a cached one shows at once. A run that narrows the build is marked **Filtered slice**. It has four tabs: ledger governance, national audit, facility inspector, and device mobility.
+
+It is built to inspect research results, not to act on them, so it has no export or correction features.
 
 ## Data Handling
 

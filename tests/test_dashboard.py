@@ -1,8 +1,8 @@
-"""Smoke test: every dashboard tab renders on a synthetic ledger build, with no Delta call."""
+"""Dashboard tests on synthetic ledger builds: the country index, the Run-gated audit, and every tab, with no Delta call."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Iterable, List
+from typing import Dict, Iterable, List, Sequence
 
 import pandas as pd
 import pytest
@@ -12,52 +12,57 @@ from spatial_fixtures import example_a, example_b, example_c
 from src.utils.ledger_build import COVERAGE_SQL, GitState, build_ledgers
 from src.utils.ledger_source import QueryStats, SourceResult
 
-pytest.importorskip("streamlit")
+st = pytest.importorskip("streamlit")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from tabs.common import FACILITY_KEY, TAB_AUDIT, TAB_DEVICE, TAB_FACILITY, TAB_KEY  # noqa: E402
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
+AUDIT_PAGE = "views/country_audit.py"
 COUNTRY = "QQA"
+OTHER_COUNTRY = "QQB"
 BUILD_ID = "20261210T171500Z-abc1234"
 DATA_AS_OF = "2026-12-10T17:15:00Z"
 SNAPSHOT_ONLY_SCHOOL = "SCH_X"
+JUNE = (date(2026, 6, 1), date(2026, 6, 30))
 
 
 def _examples() -> pd.DataFrame:
     return pd.concat([example_a(), example_b(), example_c()], ignore_index=True)
 
 
-def _source_rows(examples: pd.DataFrame) -> pd.DataFrame:
-    """The examples as ledger query rows: raw facts, no pins and no local time."""
-    return pd.DataFrame(
-        [
-            ledger_row(
-                measurement_id,
-                COUNTRY,
-                example.school_id_giga,
-                example.created_timestamp.removesuffix("Z"),
-                school_name=example.school_name,
-                device_id=example.device_id,
-                detected_latitude=example.detected_latitude,
-                detected_longitude=example.detected_longitude,
-                detected_location_accuracy=example.detected_location_accuracy,
-                detected_wifi_ssid=example.detected_wifi_ssid,
-                detected_wifi_bssid=example.detected_wifi_bssid,
-                bssid_count=int(example.detected_wifi_bssid is not None),
+def _source_rows(examples: pd.DataFrame, countries: Sequence[str], versions: Dict[str, str]) -> pd.DataFrame:
+    """The examples as ledger query rows for each country: raw facts, no pins and no local time."""
+    rows = []
+    for iso3 in countries:
+        for example in examples.itertuples():
+            rows.append(
+                ledger_row(
+                    len(rows) + 1,
+                    iso3,
+                    example.school_id_giga,
+                    example.created_timestamp.removesuffix("Z"),
+                    school_name=example.school_name,
+                    device_id=example.device_id,
+                    detected_latitude=example.detected_latitude,
+                    detected_longitude=example.detected_longitude,
+                    detected_location_accuracy=example.detected_location_accuracy,
+                    detected_wifi_ssid=example.detected_wifi_ssid,
+                    detected_wifi_bssid=example.detected_wifi_bssid,
+                    bssid_count=int(example.detected_wifi_bssid is not None),
+                    app_version=versions.get(example.school_id_giga, "2.0.3"),
+                )
             )
-            for measurement_id, example in enumerate(examples.itertuples(), start=1)
-        ]
-    )
+    return pd.DataFrame(rows)
 
 
 def _coverage(rows: pd.DataFrame) -> pd.DataFrame:
     months = rows["created_timestamp"].dt.strftime("%Y-%m")
     return pd.DataFrame(
         [
-            coverage_row(COUNTRY, month, len(group), len(group), group.nunique(), group.nunique())
-            for month, group in rows["school_id_giga"].groupby(months)
+            coverage_row(iso3, month, len(group), len(group), group.nunique(), group.nunique())
+            for (iso3, month), group in rows["school_id_giga"].groupby([rows["iso3_code"], months])
         ]
     )
 
@@ -73,10 +78,16 @@ def _pins(examples: pd.DataFrame, unpinned: Iterable[str]) -> pd.DataFrame:
     return pd.concat([pins, snapshot_only], ignore_index=True)
 
 
-def _write_build(root: Path, *, unpinned: Iterable[str] = ()) -> None:
-    """Write a QQA build and its LATEST under `root` through the ledger build itself."""
+def _write_build(
+    root: Path,
+    *,
+    countries: Sequence[str] = (COUNTRY,),
+    unpinned: Iterable[str] = (),
+    versions: Dict[str, str] | None = None,
+) -> None:
+    """Write a build and LATEST per country under `root` through the ledger build itself."""
     examples = _examples()
-    rows = _source_rows(examples)
+    rows = _source_rows(examples, countries, versions or {})
     coverage = _coverage(rows)
     pins = _pins(examples, unpinned)
 
@@ -102,7 +113,17 @@ def _write_build(root: Path, *, unpinned: Iterable[str] = ()) -> None:
         git=GitState(commit="abc1234" + "0" * 33, short_sha="abc1234"),
     )
     assert summary.build_id == BUILD_ID
-    assert list(summary.built) == [COUNTRY], summary.failed
+    assert sorted(summary.built) == sorted(countries), summary.failed
+
+
+@pytest.fixture(autouse=True)
+def _fresh_caches():
+    """The audit cache and loaders are process-wide, so each test starts cold."""
+    st.cache_resource.clear()
+    st.cache_data.clear()
+    yield
+    st.cache_resource.clear()
+    st.cache_data.clear()
 
 
 @pytest.fixture
@@ -126,10 +147,28 @@ def _start(root: Path, monkeypatch) -> AppTest:
     return at
 
 
+def _open_audit(at: AppTest, country: str = COUNTRY) -> AppTest:
+    at.query_params["country"] = country
+    at.switch_page(AUDIT_PAGE)
+    at.run()
+    return at
+
+
+def _button(at: AppTest, label: str):
+    return next(b for b in at.button if b.label == label)
+
+
+def _run(at: AppTest) -> AppTest:
+    _button(at, "Run").click()
+    at.run()
+    return at
+
+
 @pytest.fixture
-def app(tmp_path, monkeypatch, delta_calls):
+def audit(tmp_path, monkeypatch, delta_calls):
+    """The QQA audit page after Run."""
     _write_build(tmp_path)
-    return _start(tmp_path, monkeypatch)
+    return _run(_open_audit(_start(tmp_path, monkeypatch)))
 
 
 def _assert_clean(at: AppTest) -> None:
@@ -146,7 +185,11 @@ def _metric_value(at: AppTest, label: str) -> str:
 
 
 def _sidebar_text(at: AppTest) -> str:
-    return "\n".join(c.value for c in at.sidebar.caption)
+    return "\n".join([c.value for c in at.sidebar.caption] + [m.value for m in at.sidebar.markdown])
+
+
+def _main_markdown(at: AppTest) -> str:
+    return "\n".join(m.value for m in at.main.markdown)
 
 
 def _render_every_tab(at: AppTest) -> None:
@@ -173,31 +216,37 @@ def _render_every_tab(at: AppTest) -> None:
     assert {"Evidence days", "Transitions", "Inside geofence"} <= _metric_labels(at)
 
 
-def test_every_tab_renders_without_a_delta_client(app, delta_calls):
-    _render_every_tab(app)
-    assert delta_calls == []
+# -------------------------------------------------------------------
+# Country coverage index
+# -------------------------------------------------------------------
+def test_the_index_lists_every_country_from_its_manifest(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
 
-
-def test_banner_shows_the_build_and_track_3_reads_its_pins_snapshot(app):
-    _assert_clean(app)
-    banner = _sidebar_text(app)
-    assert DATA_AS_OF in banner
-    assert BUILD_ID in banner
-    assert "Schools without a pin: 0 · rows without a pin: 0" in banner
-    assert "Pins snapshot of this build (4 pins)" in banner
-
-
-def test_schools_without_a_pin_are_counted_in_the_banner_and_every_tab_renders(
-    tmp_path, monkeypatch, delta_calls
-):
-    _write_build(tmp_path, unpinned=["SCH_B"])
     at = _start(tmp_path, monkeypatch)
 
-    banner = _sidebar_text(at)
-    assert f"Schools without a pin: 1 · rows without a pin: {len(example_b())}" in banner
-    assert "Pins snapshot of this build (3 pins)" in banner
-    _render_every_tab(at)
+    _assert_clean(at)
+    assert any("Country coverage index" in t.value for t in at.title)
+    (table,) = at.dataframe
+    assert sorted(table.value["iso3"]) == [COUNTRY, OTHER_COUNTRY]
+    assert set(table.value["status"]) == {"OK"}
+    assert _metric_value(at, "Countries") == "2"
+    assert not at.tabs
     assert delta_calls == []
+
+
+def test_a_broken_latest_is_a_row_warning_and_the_index_still_renders(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
+    (tmp_path / OTHER_COUNTRY / "LATEST").write_text("20261201T090000Z-abc1234\n")
+
+    at = _start(tmp_path, monkeypatch)
+
+    _assert_clean(at)
+    assert any(OTHER_COUNTRY in w.value for w in at.warning)
+    (table,) = at.dataframe
+    statuses = dict(zip(table.value["iso3"], table.value["status"]))
+    assert statuses[COUNTRY] == "OK"
+    assert "20261201T090000Z-abc1234" in statuses[OTHER_COUNTRY]
+    assert _metric_value(at, "Countries") == "1"
 
 
 def test_no_builds_names_the_variable_and_the_resolved_path(tmp_path, monkeypatch, delta_calls):
@@ -215,26 +264,128 @@ def test_no_builds_names_the_variable_and_the_resolved_path(tmp_path, monkeypatc
     assert not at.metric
 
 
+# -------------------------------------------------------------------
+# Country audit
+# -------------------------------------------------------------------
+def test_opening_a_country_shows_the_build_and_waits_for_run(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path)
+
+    at = _open_audit(_start(tmp_path, monkeypatch))
+
+    _assert_clean(at)
+    assert any(COUNTRY in t.value for t in at.title)
+    assert not at.tabs
+    assert any("not run" in i.value.lower() for i in at.info)
+    banner = _sidebar_text(at)
+    assert DATA_AS_OF in banner
+    assert BUILD_ID in banner
+    assert "Not run yet" in banner
+
+
+def test_every_tab_renders_after_run_without_a_delta_client(audit, delta_calls):
+    _render_every_tab(audit)
+    assert delta_calls == []
+
+
+def test_banner_shows_the_build_and_track_3_reads_its_pins_snapshot(audit):
+    _assert_clean(audit)
+    banner = _sidebar_text(audit)
+    assert DATA_AS_OF in banner
+    assert BUILD_ID in banner
+    assert "Without a pin (whole build): schools 0 · rows 0" in banner
+    assert "Pins snapshot of this build (4 pins)" in banner
+    assert "Filtered slice" not in _main_markdown(audit)
+
+
+def test_schools_without_a_pin_are_counted_in_the_banner_and_every_tab_renders(
+    tmp_path, monkeypatch, delta_calls
+):
+    _write_build(tmp_path, unpinned=["SCH_B"])
+    at = _run(_open_audit(_start(tmp_path, monkeypatch)))
+
+    banner = _sidebar_text(at)
+    assert f"Without a pin (whole build): schools 1 · rows {len(example_b())}" in banner
+    assert "Pins snapshot of this build (3 pins)" in banner
+    _render_every_tab(at)
+    assert delta_calls == []
+
+
+def test_a_staged_change_shows_pending_until_run(audit):
+    audit.date_input(key="staged_dates").set_value(JUNE)
+    audit.run()
+
+    _assert_clean(audit)
+    assert "Pending changes" in _sidebar_text(audit)
+    assert "Filtered slice" not in _main_markdown(audit)
+    assert audit.tabs
+
+
+def test_a_narrowed_run_shows_the_filtered_slice_badge(audit):
+    whole = next(c.value for c in audit.sidebar.caption if c.value.startswith("Audited:"))
+
+    audit.date_input(key="staged_dates").set_value(JUNE)
+    audit.run()
+    _run(audit)
+
+    _assert_clean(audit)
+    assert "Filtered slice" in _main_markdown(audit)
+    assert "Pending changes" not in _sidebar_text(audit)
+    sliced = next(c.value for c in audit.sidebar.caption if c.value.startswith("Audited:"))
+    assert sliced != whole
+    _render_every_tab(audit)
+
+
+def test_an_empty_slice_disables_run(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, versions={"SCH_A": "2.0.4"})
+    at = _open_audit(_start(tmp_path, monkeypatch))
+
+    at.multiselect(key="staged_versions").set_value(["2.0.4"])
+    at.date_input(key="staged_dates").set_value(JUNE)
+    at.run()
+
+    _assert_clean(at)
+    assert _button(at, "Run").disabled
+    assert any("No rows" in w.value for w in at.sidebar.warning)
+
+
+def test_a_second_session_shows_a_cached_audit_without_run(audit, tmp_path, monkeypatch):
+    other = _open_audit(_start(tmp_path, monkeypatch))
+
+    _assert_clean(other)
+    assert other.tabs
+    assert "Fix events" in _metric_labels(other)
+
+
+def test_the_index_marks_a_cached_audit(audit, tmp_path, monkeypatch):
+    at = _start(tmp_path, monkeypatch)
+
+    (table,) = at.dataframe
+    assert dict(zip(table.value["iso3"], table.value["audit_cached"])) == {COUNTRY: True}
+
+
 def _device_metric(at: AppTest, label: str) -> str:
     return next(m.proto.help for m in at.metric if m.label == label)
 
 
-def test_geofence_slider_only_changes_device_audit(app):
+def test_geofence_slider_only_changes_device_audit(audit):
     # AppTest does not send the active tab back, so it is set before each run.
-    app.session_state[TAB_KEY] = TAB_DEVICE
-    app.run()
-    assert "within 200 m" in _device_metric(app, "Inside geofence")
-    build = [c.value for c in app.sidebar.caption if "Audit built" in c.value]
+    audit.session_state[TAB_KEY] = TAB_DEVICE
+    audit.run()
+    assert "within 200 m" in _device_metric(audit, "Inside geofence")
+    build = [c.value for c in audit.sidebar.caption if "Audit built" in c.value]
     assert len(build) == 1
 
-    app.slider[0].set_value(50)
-    app.session_state[TAB_KEY] = TAB_DEVICE
-    app.run()
-    _assert_clean(app)
-    assert "within 50 m" in _device_metric(app, "Inside geofence")
-    assert [c.value for c in app.sidebar.caption if "Audit built" in c.value] == build
+    audit.slider(key="geofence_radius").set_value(50)
+    audit.session_state[TAB_KEY] = TAB_DEVICE
+    audit.run()
+    _assert_clean(audit)
+    assert "within 50 m" in _device_metric(audit, "Inside geofence")
+    assert [c.value for c in audit.sidebar.caption if "Audit built" in c.value] == build
 
 
+# -------------------------------------------------------------------
+# Password gate
+# -------------------------------------------------------------------
 def test_password_gate_fails_closed_when_unconfigured(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGAMETER_AUTH_DISABLED", raising=False)
     monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
@@ -246,9 +397,10 @@ def test_password_gate_fails_closed_when_unconfigured(tmp_path, monkeypatch):
     assert not at.tabs
     assert not at.text_input
     assert not at.metric
+    assert not at.dataframe
 
 
-def test_password_gate_renders_prompt_and_blocks_tabs(tmp_path, monkeypatch):
+def test_password_gate_renders_prompt_and_blocks_every_page(tmp_path, monkeypatch):
     monkeypatch.delenv("GIGAMETER_AUTH_DISABLED", raising=False)
     monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
     at = AppTest.from_file(str(APP), default_timeout=120)
@@ -260,3 +412,24 @@ def test_password_gate_renders_prompt_and_blocks_tabs(tmp_path, monkeypatch):
     assert any(b.label == "Sign in" for b in at.button)
     assert not at.tabs
     assert not at.metric
+    assert not at.dataframe
+
+
+def test_a_deep_link_reaches_its_country_after_sign_in(tmp_path, monkeypatch, delta_calls):
+    _write_build(tmp_path, countries=(COUNTRY, OTHER_COUNTRY))
+    monkeypatch.delenv("GIGAMETER_AUTH_DISABLED", raising=False)
+    monkeypatch.setenv("GIGAMETER_LEDGER_DIR", str(tmp_path))
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.secrets["password"] = "test-pass"
+    at.run()
+    at.query_params["country"] = OTHER_COUNTRY
+    at.switch_page(AUDIT_PAGE)
+    at.run()
+    assert not at.title or not any(OTHER_COUNTRY in t.value for t in at.title)
+
+    at.text_input[0].input("test-pass")
+    _button(at, "Sign in").click()
+    at.run()
+
+    _assert_clean(at)
+    assert any(f"{OTHER_COUNTRY} spatial audit" in t.value for t in at.title)
