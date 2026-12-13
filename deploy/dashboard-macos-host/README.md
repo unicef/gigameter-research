@@ -1,6 +1,6 @@
-# Mac mini LAN Deployment
+# macOS Dashboard Host LAN Deployment
 
-Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over plain HTTP behind a shared password gate. Do not expose this service to the public internet.
+Always-on LAN setup for the GigaMeter geofencing Streamlit dashboard over plain HTTP behind a shared password gate. Do not expose this service to the public internet.
 
 ## 1. Install and configure
 
@@ -12,7 +12,7 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
    .venv/bin/pip install -e ".[dashboard]"
    ```
 
-2. **Choose a ledger root** on the Mac mini, for example `/path/to/ledgers`. Ledger builds arrive there from the laptop with `scripts/sync_ledgers.sh` (section 4). Do not copy legacy CSV ledgers by hand.
+2. **Choose a ledger root** on the dashboard host, for example `/path/to/ledgers`. Ledger builds arrive there from the laptop with `scripts/sync_ledgers.sh` (section 4). Do not copy legacy CSV ledgers by hand.
 
 3. **Create `.streamlit/secrets.toml`** from the example template and set a strong shared password:
 
@@ -21,16 +21,16 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
    chmod 600 .streamlit/secrets.toml
    ```
 
-   Edit `.streamlit/secrets.toml` to set `password = "<your-shared-password>"`. Do **not** set `GIGAMETER_AUTH_DISABLED=1` on the Mac mini (that flag is for local development only).
+   Edit `.streamlit/secrets.toml` to set `password = "<your-shared-password>"`. Do **not** set `GIGAMETER_AUTH_DISABLED=1` on the dashboard host (that flag is for local development only).
 
-4. **Do not install Delta credentials.** The dashboard takes official pins from each build's pins snapshot and never calls Delta Sharing, so the Mac mini needs no `API_*` settings and no `.share` profile.
+4. **Do not install Delta credentials.** The dashboard takes official pins from each build's pins snapshot and never calls Delta Sharing, so the dashboard host needs no `API_*` settings and no `.share` profile.
 
 ## 2. Install the LaunchAgent
 
-1. Copy the plist and replace `/path/to/python-env`, `/path/to/gigameter-research`, and `YOUR_USER` with the real paths on the Mac mini:
+1. Copy the plist and replace `/path/to/python-env`, `/path/to/gigameter-research`, and `YOUR_USER` with the real paths on the dashboard host:
 
    ```bash
-   cp deploy/macmini/org.giga.gigameter-geofencing.plist ~/Library/LaunchAgents/
+   cp deploy/dashboard-macos-host/org.giga.gigameter-geofencing.plist ~/Library/LaunchAgents/
    ```
 
 2. Point the dashboard at the ledger root by adding `GIGAMETER_LEDGER_DIR` under `EnvironmentVariables` in the copied plist, next to `PATH`:
@@ -46,7 +46,7 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
    plutil -lint ~/Library/LaunchAgents/org.giga.gigameter-geofencing.plist
    ```
 
-3. Load and start the service (LaunchAgents run in the logged-in user session, so enable automatic login for the service account on the Mac mini):
+3. Load and start the service (LaunchAgents run in the logged-in user session, so enable automatic login for the service account on the dashboard host):
 
    ```bash
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.giga.gigameter-geofencing.plist
@@ -61,7 +61,7 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
    launchctl bootout gui/$(id -u)/org.giga.gigameter-geofencing        # stop and unload
    ```
 
-## 3. Keep the Mac mini awake and allow LAN traffic
+## 3. Keep the dashboard host awake and allow LAN traffic
 
 1. Disable sleep so the service stays reachable:
 
@@ -73,18 +73,18 @@ Always-on office-LAN setup for the GigaMeter geofencing Streamlit dashboard over
 
 ## 4. Receive ledger builds
 
-Builds are made on the laptop and pushed to the Mac mini over SSH.
+Builds are made on the laptop and pushed to the dashboard host over SSH.
 
-1. On the Mac mini, turn on **Remote Login** in **System Settings → General → Sharing**, and allow only the service account.
+1. On the dashboard host, turn on **Remote Login** in **System Settings → General → Sharing**, and allow only the service account.
 
 2. On the laptop, set up key-based SSH to the service account, then set both variables in the shell. `sync_ledgers.sh` reads them only from the process environment, never from `.env`. Keep the real host name out of the repository:
 
    ```bash
    export GIGAMETER_LEDGER_DIR=/path/to/laptop/ledgers
-   export GIGAMETER_SYNC_DEST=YOUR_USER@<mini-name>.local:/path/to/ledgers
+   export GIGAMETER_SYNC_DEST=YOUR_USER@<host-name>.local:/path/to/ledgers
    ```
 
-   `GIGAMETER_SYNC_DEST` is the Mac mini's ledger root, the same folder as the plist's `GIGAMETER_LEDGER_DIR`.
+   `GIGAMETER_SYNC_DEST` is the dashboard host's ledger root, the same folder as the plist's `GIGAMETER_LEDGER_DIR`.
 
 3. Preview, then sync:
 
@@ -93,17 +93,17 @@ Builds are made on the laptop and pushed to the Mac mini over SSH.
    scripts/sync_ledgers.sh
    ```
 
-   Pass 1 copies every build folder. Pass 2 copies each country's `LATEST` and runs only if pass 1 succeeded, so the dashboard never reads a `LATEST` that names a build that has not arrived. The script never deletes anything on the Mac mini. The dashboard shows the new builds on the next page load, without a restart.
+   Pass 1 copies every build folder. Pass 2 copies each country's `LATEST` and runs only if pass 1 succeeded, so the dashboard never reads a `LATEST` that names a build that has not arrived. The script never deletes anything on the dashboard host. The dashboard shows the new builds on the next page load, without a restart.
 
 ## 5. Colleague access
 
-Colleagues on the same office LAN open:
+Colleagues on the same LAN open:
 
 ```text
-http://<mini-name>.local:8601
+http://<host-name>.local:8601
 ```
 
-Check `<mini-name>` with `scutil --get LocalHostName` (or use the Mac mini's LAN IP if mDNS `.local` resolution is disabled on the office network).
+Check `<host-name>` with `scutil --get LocalHostName` (or use the dashboard host's LAN IP if mDNS `.local` resolution is disabled on the LAN).
 
 ## 6. Rotating the shared password
 
