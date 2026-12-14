@@ -38,6 +38,7 @@ Other optional columns:
 | Column | Meaning |
 | --- | --- |
 | `offline_synced` | App flag for a result that waited in the offline queue before it was sent. Carried for [ADR 0015](/gigameter-research/adr/0015-test-timestamp-offline-synced-rows/). Before app 2.0.4 it is a default `false`, not a test of queueing |
+| `ndt_start_time` | M-Lab server time, in UTC, taken just before the NDT download loop starts. Parsed with its UTC offset; null when absent or unparseable. A value that does not end in `Z` or a `+hh:mm` or `-hh:mm` offset is also null. Carried for [ADR 0015](/gigameter-research/adr/0015-test-timestamp-offline-synced-rows/); local time still comes from `created_timestamp` |
 
 A ledger build also carries `backend_device_id`, `app_instance_id`, `wifi_unavailable_reason`, and `ssid_source`. The loader passes them through unchanged, and no loader or analyzer code reads them.
 

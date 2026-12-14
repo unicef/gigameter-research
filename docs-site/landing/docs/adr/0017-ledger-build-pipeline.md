@@ -38,7 +38,7 @@ Drop rows without detected coordinates in the SQL, as the current query does. De
 
 Store raw facts plus pins. Do not store `date`, `tz_name`, any `local_*` column, or `is_operational_hours`. The loader computes local time on every load with the reading code's clock rules ([ADR 0012](0012-time-basis.md)). Keep `bssid_count`: it is the length of `wifi_connections`, which the unnest would otherwise lose, and ambient-scan detection depends on it.
 
-Add five columns to the ledger: `offline_synced`, `backend_device_id`, `app_instance_id`, `wifi_unavailable_reason`, and `ssid_source`. The loader passes every column through unchanged. The Data Loading page lists `offline_synced` as an optional column carried for [ADR 0015](0015-test-timestamp-offline-synced-rows.md); no loader or analyzer code reads the other four. Any change to device identity stays a v0.4 decision. Do not add `detected_location_distance` or `detected_location_is_flagged`.
+Add five columns to the ledger: `offline_synced`, `backend_device_id`, `app_instance_id`, `wifi_unavailable_reason`, and `ssid_source`. The loader passes every column through unchanged. The Data Loading page lists `offline_synced` as an optional column carried for [ADR 0015](0015-test-timestamp-offline-synced-rows.md); no loader or analyzer code reads the other four. Any change to device identity stays a v0.4 decision. A sixth column, `ndt_start_time`, was added after the benchmark; see Benchmark results. Do not add `detected_location_distance` or `detected_location_is_flagged`.
 
 Write `ledger.parquet` sorted by `created_timestamp`, so date filters in DuckDB and pyarrow can skip row groups.
 
@@ -158,6 +158,67 @@ Run once on the laptop, before this record is accepted. Measure Trino time from 
 
 Partition by month if the full rebuild of every country takes longer than 15 minutes end to end, or the largest ledger exceeds 500 MB in Parquet, or the full rebuild fails often. Otherwise keep full rebuilds without month partitions.
 
+### Benchmark results
+
+Run on 2026-12-14 on the laptop, at commit `54aa36e` with the `ndt_start_time` change uncommitted. Trino time is `elapsedTimeMillis` from the cursor's query statistics. Download time is the wall time from submitting the query to the last row, less the Trino time. Trino streams results while the query runs, so its time includes most of the transfer, and download time stays under 1 s. A per-country run is the all-country query with an outer filter on `iso3_code` and `created_timestamp`. Each window ends at the run's `data_as_of`; 1 month is 30 days. Parquet sizes are the ledger cast to the declared schema, with the country's pins merged, sorted by `created_timestamp`.
+
+Step 1, one country at a time, with `StartTime`:
+
+| Country | Window | Rows | Trino s | Download s | Parquet |
+| --- | --- | ---: | ---: | ---: | ---: |
+| largest | 1 week | 17,128 | 17.2 | 0.4 | 0.94 MB |
+| largest | 1 month | 58,054 | 31.2 | 0.3 | 2.58 MB |
+| largest | full history | 383,256 | 230.4 | 0.3 | 12.66 MB |
+| smallest | 1 week | 5 | 27.3 | 0.2 | 8 KB |
+| smallest | 1 month | 5 | 37.8 | 0.2 | 8 KB |
+| smallest | full history | 5 | 131.8 | 0.2 | 8 KB |
+| mid-size | 1 week | 58 | 12.4 | 0.2 | 13 KB |
+| mid-size | 1 month | 532 | 26.0 | 0.2 | 31 KB |
+| mid-size | full history | 4,701 | 99.6 | 0.3 | 184 KB |
+
+Trino time does not follow country size. Every full-history query read the same 5.1 million rows and 765 MB, and every 1-week query 2.5 million rows, because the country filter applies after the scan of `measurements`. Extrapolated, 33 per-country full-history queries would take 33 × 100 to 230 s, about 55 to 127 minutes. The all-country query takes about 2.5 minutes.
+
+Step 2, the all-country full-history query:
+
+| Run | Rows | Trino s | Download s |
+| ---: | ---: | ---: | ---: |
+| 1 | 913,940 | 143.6 | 0.5 |
+| 2 | 913,940 | 154.5 | 0.3 |
+| 3 | 913,940 | 130.3 | 0.3 |
+
+Step 3, row counts and sizes, from the dirty build of every country (`20261214T125819Z-54aa36e-dirty`):
+
+| Measure | Value |
+| --- | --- |
+| Countries built | 33; 3 more have no rows with coordinates |
+| Rows | 913,971 |
+| Parquet, all ledgers | 35.4 MB |
+| Largest ledger | 383,279 rows, 12.7 MB |
+| Smallest ledger | 4 rows, 8 KB |
+| End to end | 651 s: ledger query 143 s, coverage query 38 s, then about 470 s, almost all of it Delta Sharing pins loads |
+
+Step 4, `StartTime` on the largest country. The cost is the same query with and without the extraction, run twice each, alternating:
+
+| Query | Trino s, run 1 | Trino s, run 2 | Trino CPU s, mean | Processed |
+| --- | ---: | ---: | ---: | ---: |
+| without `StartTime` | 46.1 | 41.2 | 28.3 | 751 MB |
+| with `StartTime` | 121.1 | 114.9 | 80.8 | 765 MB |
+
+Presence, parse rate, and offsets by `app_version`, on the ledger's rows. Lag is `created_timestamp` minus `ndt_start_time`:
+
+| app_version | Rows | Raw string present | Parsed | Offsets | Lag median s | Lag p95 s | Lag p99 s |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 2.0.2 | 162,750 | 5.3% | 5.3% | `Z` | 23.3 | 33.2 | 53.9 |
+| 2.0.3 | 215,920 | 57.6% | 57.6% | `Z` | 26.0 | 43.3 | 1,676.2 |
+| 2.0.4 | 4,603 | 55.3% | 55.3% | `Z` | 24.5 | 31.8 | 52.3 |
+| all | 383,273 | 35.4% | 35.4% | `Z` | 25.9 | 41.7 | 1,433.4 |
+
+Every raw string parsed, and no lag is negative. A row without `StartTime` has a `ConnectionInfo` with `Client`, `Server`, and `UUID` but no `StartTime` key; 31 rows on 2.0.4 have no `ConnectionInfo`. The gap is in the M-Lab result, not in the path or the parse.
+
+Partitioning: keep full rebuilds without month partitions. No trigger fires. The full rebuild of every country took 651 s, under 15 minutes. The largest ledger is 12.7 MB, far under 500 MB. No benchmark or build query failed on the cluster. Month partitions would not shorten the slowest part, the pins loads. The margin is about 4 minutes, and the same query varied by up to 2× between runs (115 to 230 s for the largest country), so recheck the end-to-end time on each manual build.
+
+`StartTime`: the ledger carries it as `ndt_start_time`, `timestamp(us, UTC)`, nullable, next to `offline_synced`. The SQL extracts the string once per measurement, before the BSSID unnest, parses it with its own offset, converts it to UTC, and rounds it to the microsecond. A missing or unparseable value is null. A string that does not end in `Z` or a `+hh:mm` or `-hh:mm` offset is also null, so no value takes the session time zone. The loader passes it through, and nothing reads it. Local time still comes from `created_timestamp` ([ADR 0012](0012-time-basis.md)). Using it as the test time stays a v0.4 decision ([ADR 0015](0015-test-timestamp-offline-synced-rows.md)). The extraction adds about 75 s of Trino time per build, for parsing `results`. That is accepted because the build stays under 15 minutes.
+
 ### Definition of done
 
 The ledger build is mergeable when:
@@ -178,10 +239,10 @@ The ledger consumers are mergeable when:
 
 Rollout, after the ledger consumers merge:
 
-1. Run the benchmark, add the partition and `StartTime` decisions here, and move this record to Accepted.
+1. Run the benchmark and add the partition and `StartTime` decisions here. Done on 2026-12-14; see Benchmark results.
 2. Run the first full real build; its warning counts set the first thresholds.
 3. Replay a real build against `v0.3.2`, with outputs outside the repository.
-4. Archive the legacy CSVs, sync the dashboard host, and confirm it shows the new build.
+4. Archive the legacy CSVs, sync the dashboard host, confirm it shows the new build, and move this record to Accepted.
 
 ## Consequences
 
@@ -223,7 +284,7 @@ A scheduled build on the dashboard host now. Rejected: the cluster login is inte
 
 ## Open questions
 
-Partitioning and `StartTime` wait for the benchmark.
+Pins load one country at a time and take most of a full build; revisit parallel loading if a full build exceeds about 12 minutes.
 
 Automation, in order of preference:
 

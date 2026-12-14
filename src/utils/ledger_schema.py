@@ -32,6 +32,7 @@ LEDGER_SCHEMA = pa.schema(
         ("bssid_count", pa.int64()),
         ("app_version", pa.string()),
         ("offline_synced", pa.bool_()),
+        ("ndt_start_time", pa.timestamp("us", tz="UTC")),
         ("backend_device_id", pa.string()),
         ("app_instance_id", pa.string()),
         ("wifi_unavailable_reason", pa.string()),
