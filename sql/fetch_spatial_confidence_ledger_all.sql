@@ -43,6 +43,17 @@ measurements_parsed AS (
         m.wifi_unavailable_reason,
         m.ssid_source,
 
+        -- NDT download start on the M-Lab server clock. Parse only a string
+        -- ending in Z or +hh:mm / -hh:mm, so no value takes the session time
+        -- zone; convert to UTC, and NULL when absent, offset-less, or unparseable
+        CAST(
+            TRY(from_iso8601_timestamp_nanos(REGEXP_EXTRACT(
+                JSON_EXTRACT_SCALAR(m.results, '$["NDTResult.S2C"].LastServerMeasurement.ConnectionInfo.StartTime'),
+                '^.+(Z|[+-][0-9][0-9]:[0-9][0-9])$'
+            ))) AT TIME ZONE 'UTC'
+            AS TIMESTAMP(6) WITH TIME ZONE
+        ) AS ndt_start_time,
+
         -- Cast native JSON once for cardinality evaluation and unnesting
         CAST(m.wifi_connections AS ARRAY(JSON)) AS wifi_array,
 
@@ -85,6 +96,7 @@ SELECT
 
     -- Queueing, device identity, and Wi-Fi availability fields
     mp.offline_synced,
+    mp.ndt_start_time,
     mp.backend_device_id,
     mp.app_instance_id,
     mp.wifi_unavailable_reason,

@@ -395,13 +395,15 @@ def test_ledger_sql_is_parameterised_and_selects_the_ledger_columns():
     assert sql.count("?") == 2
     assert "{" not in sql
     assert not re.search(r"'\d{4}-\d{2}-\d{2}", sql)
-    assert not re.search(r"'[A-Z]{3}'", sql)
+    assert set(re.findall(r"'([A-Z]{3})'", sql)) <= {"UTC"}
     assert "detected_latitude IS NOT NULL" in sql
+    assert "from_iso8601_timestamp_nanos" in sql
     columns = _selected_columns(sql)
     assert "date" not in columns
     assert {
         "bssid_count",
         "offline_synced",
+        "ndt_start_time",
         "backend_device_id",
         "app_instance_id",
         "wifi_unavailable_reason",
@@ -505,6 +507,10 @@ COUNTRY_FAILURES = {
         {"created_timestamp": datetime(2026, 11, 3, 8)},
         "time zone",
     ),
+    "ndt_start_time without a time zone": (
+        {"ndt_start_time": datetime(2026, 11, 3, 7, 59, 37)},
+        "ndt_start_time has timestamps without a time zone",
+    ),
     "iso3_code differs from the country folder": ({"iso3_code": "qqa"}, "iso3_code"),
 }
 
@@ -573,6 +579,11 @@ def test_raw_trino_dtypes_cast_to_the_declared_schema(tmp_path):
         [ts.to_pydatetime().astimezone(plus3) for ts in frame["created_timestamp"]],
         dtype=object,
     )
+    frame["ndt_start_time"] = pd.Series(
+        [None if i in (0, 2) else ts.to_pydatetime().astimezone(plus3)
+         for i, ts in enumerate(frame["ndt_start_time"])],
+        dtype=object,
+    )
 
     summary = _build(tmp_path, source=FakeSource(frame))
 
@@ -584,6 +595,7 @@ def test_raw_trino_dtypes_cast_to_the_declared_schema(tmp_path):
     assert schema.field("wifi_signal_dbm").type == pa.float64()
     assert schema.field("offline_synced").type == pa.bool_()
     assert schema.field("created_timestamp").type == pa.timestamp("us", tz="UTC")
+    assert schema.field("ndt_start_time").type == pa.timestamp("us", tz="UTC")
     assert schema.field("school_id_giga").type == pa.string()
     ledger = pd.read_parquet(ledger_path)
     assert ledger["measurement_id"].tolist() == [2, 3, 1]
@@ -594,6 +606,34 @@ def test_raw_trino_dtypes_cast_to_the_declared_schema(tmp_path):
         pd.Timestamp("2026-11-02T08:00:00", tz="UTC"),
         pd.Timestamp("2026-11-03T08:00:00", tz="UTC"),
     ]
+    assert ledger["ndt_start_time"].isna().tolist() == [False, True, True]
+    assert ledger["ndt_start_time"].iloc[0] == pd.Timestamp("2026-11-01T07:59:37", tz="UTC")
+
+
+def test_an_ndt_start_time_with_an_offset_is_stored_as_the_same_utc_instant(tmp_path):
+    parsed = datetime.fromisoformat("2026-11-03T03:59:37.123456-04:00")
+
+    summary = _build(tmp_path, source=FakeSource(_ledger_rows(ndt_start_time=parsed)))
+
+    assert summary.failed == {}
+    ledger = pd.read_parquet(tmp_path / COUNTRY_A / BUILD_ID / "ledger.parquet")
+    stored = ledger.loc[ledger["measurement_id"] == 1, "ndt_start_time"].item()
+    assert stored == pd.Timestamp("2026-11-03T07:59:37.123456", tz="UTC")
+    assert str(stored.tz) == "UTC"
+
+
+def test_the_ledger_sql_parses_only_a_start_time_with_a_utc_offset():
+    sql = _sql_without_comments()
+    block = sql.split("ConnectionInfo.StartTime'", 1)[1].split("AS ndt_start_time", 1)[0]
+    (pattern,) = [text for text in re.findall(r"'([^']*)'", block) if text.endswith("$")]
+    offset = re.compile(pattern)
+
+    for raw in ("2026-11-03T07:59:37.123456789Z", "2026-11-03T03:59:37.123456789-04:00",
+                "2026-11-03T13:29:37+05:30"):
+        assert offset.search(raw), raw
+    for raw in ("2026-11-03T07:59:37.123456789", "2026-11-03T13:29:37+0530",
+                "2026-11-03T13:29:37+05", ""):
+        assert not offset.search(raw), raw
 
 
 def test_values_on_the_contract_limits_pass(tmp_path):

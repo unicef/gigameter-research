@@ -43,6 +43,7 @@ def ledger_row(measurement_id: int, iso3: str, school: str, created: str, /, **o
         "bssid_count": 1,
         "app_version": "2.0.3",
         "offline_synced": False,
+        "ndt_start_time": pd.Timestamp(created, tz="UTC") - pd.Timedelta(seconds=23),
         "backend_device_id": "backend-1",
         "app_instance_id": "instance-1",
         "wifi_unavailable_reason": None,
