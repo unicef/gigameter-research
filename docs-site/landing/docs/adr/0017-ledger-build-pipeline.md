@@ -260,7 +260,7 @@ A v0.3 replay and a later version read the same build and each applies its own c
 
 A month shift between UTC and facility-local time affects only rows near month boundaries. The estimate is under 1% of rows; it is unmeasured.
 
-Data handling ([ADR 0007](0007-data-handling-public-repo.md)) is unchanged. Ledgers, pins snapshots, and manifests stay on the laptop and the dashboard host. Tests use synthetic fixtures. Docs show manifests with `XXX` and no real IDs. The planned relaxation for school IDs and coordinates already public on GigaMaps, a separate edit to ADR 0007, would matter for `pins.parquet` excerpts and worked examples. It would not cover ledger country codes, so a ledger filename that contains one still appears only as a redacted pattern.
+Data handling ([ADR 0007](0007-data-handling-public-repo.md)) is unchanged. Ledgers, pins snapshots, and manifests stay on the laptop and the dashboard host. Tests use synthetic fixtures. Docs show manifests with `XXX` and no real IDs. The relaxation proposed in [ADR 0019](0019-data-handling-tiers.md) would allow school IDs and coordinates already public on Giga Maps, per-country aggregate statistics, and ledger country codes, so a ledger filename may show a real country code. It would matter for `pins.parquet` excerpts and worked examples.
 
 ## Alternatives considered
 

@@ -16,4 +16,4 @@ This research covers schools only while it is on 0.x ([ADR 0008](../../docs/adr/
 
 A required column may still be null. `device_id` is required and nullable ([ADR 0013](../../docs/adr/0013-canonical-frame-contract.md)).
 
-Fixtures stay synthetic ([ADR 0007](../../docs/adr/0007-data-handling-public-repo.md)).
+Fixtures stay synthetic, with invented country codes and IDs ([ADR 0019](../../docs/adr/0019-data-handling-tiers.md)).
