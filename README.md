@@ -111,6 +111,7 @@ It is built to inspect research results, not to act on them, so it has no export
 Ledgers and audit outputs contain facility and device identifiers.
 
 * `data/`, CSV, and Parquet files are gitignored. Keep ledgers and analysis outputs out of the repository. Ledger builds stay on the laptop and the dashboard host.
+* What may appear in this public repo, its docs, and its issues follows two tiers ([ADR 0019](docs/adr/0019-data-handling-tiers.md), Proposed). Public: Giga Maps registry fields as Giga Maps publishes them, per-school findings, per-country aggregate statistics, plain SHA-256 hashes of `device_id`, `browser_id`, SSID, and BSSID, and cluster or anchor coordinates within the geofence radius of the official pin. Private, never leaving `data/`, the ledger builds, and the dashboard host: raw `device_id`, `browser_id`, SSID, and BSSID, IP addresses in any form (a hashed IPv4 address is easy to reverse), measured device coordinates, and cluster or anchor coordinates outside the geofence radius. No full datasets go in the repo; a small excerpt is fine once private fields are removed, hashed where allowed, or replaced with synthetic values.
 * Facility locations come only from the Wi-Fi geolocation result (`detected_latitude`, `detected_longitude`). The coarse IP location in `client_info` is never used as a facility position.
 
 ## Development

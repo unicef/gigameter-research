@@ -9,7 +9,9 @@ Methodology lives in the track docs under `docs-site/`. Numbers live in `Spatial
 
 Plan first, and make no edits until the plan is approved. Ask clarifying questions. Change a parameter only when an edge case shows it fails.
 
-Never take a location from IP. `detected_latitude` and `detected_longitude` come only from Google Wi-Fi geolocation. Never fill them from `client_info`. Follow [ADR 0007](../../docs/adr/0007-data-handling-public-repo.md).
+Never take a location from IP. `detected_latitude` and `detected_longitude` come only from Google Wi-Fi geolocation. Never fill them from `client_info`.
+
+This repo is public. Follow the two data handling tiers in [ADR 0019](../../docs/adr/0019-data-handling-tiers.md) (Proposed; it replaces [ADR 0007](../../docs/adr/0007-data-handling-public-repo.md) when accepted). Public, anywhere: Giga Maps registry fields as Giga Maps publishes them, per-school findings, per-country aggregate statistics with real country names, plain SHA-256 hashes of `device_id`, `browser_id`, SSID, and BSSID, and cluster or anchor coordinates within `geofence_radius_m` of the official pin. Private, never leaving `data/`, the ledger builds, and the dashboard host: raw `device_id`, `browser_id`, SSID, and BSSID; IP addresses in any form, including hashed; measured device coordinates; cluster and anchor coordinates outside the geofence radius. No full datasets in the repo; a small excerpt is fine once private fields are removed, hashed where allowed, or replaced with synthetic values.
 
 A method change needs a Research Log entry and a Parameters page update. Never bump `mike` outside a freeze ([ADR 0003](../../docs/adr/0003-versioning-and-freeze.md)).
 

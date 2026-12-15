@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Deciders: Utku Can Ozturk
+- Proposed replacement: [ADR 0019](0019-data-handling-tiers.md)
 
 ## Context
 
