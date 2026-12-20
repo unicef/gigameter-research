@@ -1,12 +1,12 @@
 # 0022. Country settings, provenance and the v0.4 freeze gate
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 - Deciders: Utku Can Ozturk
 
 ## Context
 
-Two replays can share a settings hash yet differ in code, school-week assumptions, country pins or observation windows. The v0.4 candidate changes evidence coverage and adds action safeguards. Measure these effects separately.
+Two replays can share a settings hash yet differ in code, school-week assumptions, country pins or observation windows. v0.4 changes evidence coverage and adds action safeguards. Measure these effects separately.
 
 ## Decision
 
@@ -35,7 +35,7 @@ For this gate allow the gitignored private `data/v04-experiments/V04_GATE/local/
 
 In the E7 in-memory reference, conditional stability was 92.76% vs 92.80% for the v0.4 candidate vs frozen v0.3; fixed-population yield was 51.36% vs 50.24%, a difference of +1.12 pp [+0.07, +2.12] with a lower bound near zero.
 
-With production holds applied, the uncommitted v0.4 implementation rehearsal (`stability.csv`) measured 93.03% conditional stability and 92.94% stability on the paired intersection. Fixed-population yield increased by +1.24 pp [+0.22, +2.14] relative to frozen v0.3 (95% paired bootstrap interval). These are operational proxies. Neither the reference nor the rehearsal certifies a freeze.
+With production holds applied, the clean-tree v0.4 freeze gate run on commit `e63517f` (20 December 2026, `git_clean: true`, `config_hash` `8c3ac3bfb569`, `protocol_sha256` `4f8ad1125df7570f919f8b38f6dfa9526e7d62d519b574711752ecb30b38a9dc`, `stability.csv`) measured 93.03% conditional stability and 92.94% stability on the paired intersection. Fixed-population yield increased by +1.24 pp [+0.22, +2.14] relative to frozen v0.3 (95% paired bootstrap interval). All four gate stages passed with zero unexplained differences and zero adverse hardware-only rebuilds, and all 5,344 full-window audit rows matched in a separate `v0.3.2` replay on `e63517f`. These remain operational proxies, not physical location truth.
 
 ## Evidence
 

@@ -1,6 +1,6 @@
 ## Pillar 2: Geolocation Quality, BSSID Fingerprinting & Confidence Scoring
 
-!!! note "v0.4 candidate (C4)"
+!!! note "v0.4"
     `SpatialProfiler` selects anchors and `FacilityValidator` scores their support. The score is an operational proxy, not a probability that the school is at the anchor. See [Parameters](../blueprint/parameters.md).
 
 ### 1\. Why This Pillar Exists

@@ -1,6 +1,6 @@
 # 0021. Evidence identity and fix events
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 - Deciders: Utku Can Ozturk
 
@@ -22,7 +22,7 @@ Use evidence identities for mobility, device-days, clustering and consensus. Rep
 
 `HIGH` on a stand-in or mixed basis has **not** been validated against multi-browser inflation. In the identity benchmark, a gate that counts each stand-in as a device classified 1.42% of single-device facilities as multi-device. Two browsers can double consensus from 12.5 to 25 and double-count device-days.
 
-In the uncommitted v0.4 implementation rehearsal (`high.csv`), 233 of the 1,581 facilities promoted to `HIGH` relative to frozen v0.3 received multi-identity consensus without two genuine hardware contributors. Across all 4,521 `HIGH` facilities, 376 received consensus on that basis.
+In the clean-tree v0.4 freeze gate run on commit `e63517f` (20 December 2026, `git_clean: true`, `config_hash` `8c3ac3bfb569`, `high.csv`), 233 of the 1,581 facilities promoted to `HIGH` relative to frozen v0.3 received multi-identity consensus without two genuine hardware contributors. Across all 4,521 `HIGH` facilities, 376 received consensus on that basis.
 
 Criterion B(iii) of the missing-`device_id` study (experiment E1) remains **FAIL**. UZB explained 8 of 12 losses by newly detected carried fixes leading to insufficient data, below 80%. The decision to adopt stand-in evidence anyway rests on a **post-hoc spot check of four facilities** with late anchor changes. It does not change the original test.
 

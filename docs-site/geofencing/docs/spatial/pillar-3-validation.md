@@ -1,6 +1,6 @@
 ## Pillar 3: Government Data Validation & Administrative Map Auditing
 
-!!! note "v0.4 candidate (C4)"
+!!! note "v0.4"
     `FacilityValidator` evaluates the three tracks before deciding whether a correction can proceed. A hold changes the action, never the analytical flags, score or confidence tier. See [Parameters](../blueprint/parameters.md).
 
 ### 1\. Why This Pillar Exists

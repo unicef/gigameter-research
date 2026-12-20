@@ -1,6 +1,6 @@
 # Python API Overview
 
-The spatial methodology lives in `src.spatial_intelligence`, with data loading in `src.utils`. These pages describe the **v0.4 candidate (C4)**. The generated signatures and docstrings reflect the checked-out source; the candidate contract is not a frozen release.
+The spatial methodology lives in `src.spatial_intelligence`, with data loading in `src.utils`. These pages describe **v0.4** (frozen on commit `e63517f`, `config_hash` `8c3ac3bfb569`). The generated signatures and docstrings reflect the checked-out source.
 
 Code is imported from the repository root, for example `from src.spatial_intelligence.facility_validator import FacilityValidator`. Run notebooks and scripts with the repository root as the working directory.
 

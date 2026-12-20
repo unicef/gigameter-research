@@ -1,7 +1,7 @@
 # Geofencing: Technical Blueprint & Research Methodology
 
-!!! note "v0.4 candidate (C4) — not frozen"
-    C4 extends evidence coverage to rows without hardware IDs and adds holds on proposed corrections. A browser can contribute to an anchor without counting as hardware. See [Parameters](parameters.md) for settings and [Research Log](research-log.md) for reference experiments and earlier versions.
+!!! note "v0.4 (Frozen on commit e63517f)"
+    v0.4 extends evidence coverage to rows without hardware IDs and adds holds on candidate corrections. A browser can contribute to an anchor without counting as hardware. See [Parameters](parameters.md) for settings and [Research Log](research-log.md) for reference experiments and earlier versions.
 
 ## 1\. Objective
 
@@ -365,7 +365,7 @@ Track 3 needs all official country pins, including schools without telemetry. `e
 
 Synthetic audit excerpt: two hardware contributors meet the gate, but two overlapping holds prevent submission. No identities or coordinates are shown.
 
-```json title="Facility audit (v0.4 candidate, excerpt)"
+```json title="Facility audit (v0.4, excerpt)"
 {
   "methodology_version": "0.4",
   "code_git_sha": "abcdef0",
@@ -420,7 +420,7 @@ Synthetic audit excerpt: two hardware contributors meet the gate, but two overla
 
 **E7 reference, not a freeze result.** A stable decision has matching flags and actions in early and late windows, excluding `INSUFFICIENT_DATA` and `AWAIT_DATA` in either. On Tier 1, C4 versus C0 conditional decision stability was 92.76% versus 92.80% on each variant's own eligible set. Stable-decision yield across all 4,743 facilities was 51.36% versus 50.24%, a difference of +1.12 percentage points [+0.07, +2.12]. The lower bound is near zero. More stable decisions in the population need not mean more stability among eligible facilities.
 
-Projecting the proposed holds onto E7's 54 hardware-qualified candidates across 33 countries leaves 27 `SUBMIT_CORRECTION` recommendations. The other 27 were held for proximity alone (15), country advisory alone (six) or both (six). The 1,918 `FIELD_VERIFY` cases are abstentions, not scheduled visits. Separately, compare D2 (47) and D3 (232 UZB and 71 LKA) by their predicates; their counts can overlap.
+Projecting the holds onto E7's 54 hardware-qualified candidates across 33 countries leaves 27 `SUBMIT_CORRECTION` recommendations. The other 27 were held for proximity alone (15), country advisory alone (six) or both (six). The 1,918 `FIELD_VERIFY` cases are abstentions, not scheduled visits. Separately, compare D2 (47) and D3 (232 UZB and 71 LKA) by their predicates; their counts can overlap.
 
 **Freeze gate.** Compare 33 full and eight pairs of independent early/late slices on the pinned build. Keep E0's UTC cuts at 60% of non-carried events, ties early. Compare event and cluster members, not arbitrary labels. Stop at the first failed stage:
 
@@ -429,4 +429,4 @@ Projecting the proposed holds onto E7's 54 hardware-qualified candidates across 
 3. Trace every change from event fixes and facility/window recovery separately and together.
 4. Apply holds without changing analytics. Verify all action predicates and rebuild each pre-hold candidate using hardware only. Lost eligibility on an already held case is an expected hold; an unheld correction failing the rebuild fails the check.
 
-Report final actions on each variant's denominator, their paired intersection and the fixed population. Run ordinary `scripts/replay_versions.py` against `v0.3.2` separately. Record build, ledger and pin digests, country settings, code revision, environment, protocol, reference and output digests in the run manifest. An uncommitted run is a rehearsal; certification requires a clean tree. See [ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/). The [worked examples](../spatial/examples.md) are historical.
+Report final actions on each variant's denominator, their paired intersection and the fixed population. Run ordinary `scripts/replay_versions.py` against `v0.3.2` separately. Record build, ledger and pin digests, country settings, code revision, environment, protocol, reference and output digests in the run manifest. An uncommitted run is a rehearsal; certification requires a clean tree. The clean-tree v0.4 certification run passed on commit `e63517f` (`config_hash` `8c3ac3bfb569`). See [ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/). The [worked examples](../spatial/examples.md) are historical.

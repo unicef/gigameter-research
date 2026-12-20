@@ -1,6 +1,6 @@
 ## Pillar 1: Entity Geofencing & Mobility Trajectory Detection
 
-!!! note "v0.4 candidate (C4)"
+!!! note "v0.4"
     `MobilityAnalyzer` classifies trajectories of evidence identities. A browser stand-in is not proof of a distinct physical device. See [Parameters](../blueprint/parameters.md) for settings.
 
 ### 1\. Why This Pillar Exists

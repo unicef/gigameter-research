@@ -1,6 +1,6 @@
 # 0020. Correction eligibility and overlapping holds
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-20
 - Deciders: Utku Can Ozturk
 
@@ -26,7 +26,7 @@ The country-wide pin offset scan (experiment E2) indicates a **coherent shared d
 
 The in-memory reference from the 33-country safety replay (experiment E7) projects 27 corrections across 33 countries: of 54 candidates, 15 were held only for proximity, six only for LKA and six for both. Do not add its 47 stand-in-only cases to the earlier hardware-gate counts (232 UZB and 71 LKA); the holds can overlap.
 
-In the uncommitted v0.4 implementation rehearsal (`queues.csv`), all 44 stand-in-only cases fell within the 647 hardware-gate cases, and 25 of the 44 had `g2_priority`. The full-window actions included 27 `SUBMIT_CORRECTION` and 1,918 `FIELD_VERIFY`. The abstention count implies no promise of field capacity. Provisionally defer the `WRONG_FACILITY_DEPLOYMENT` rule to v0.5 or later.
+In the clean-tree v0.4 freeze gate run on commit `e63517f` (20 December 2026, `git_clean: true`, `config_hash` `8c3ac3bfb569`, `queues.csv`), all 44 stand-in-only cases fell within the 647 hardware-gate cases, and 25 of the 44 had `g2_priority`. The full-window actions included 27 `SUBMIT_CORRECTION` and 1,918 `FIELD_VERIFY`. The abstention count implies no promise of field capacity. Provisionally defer the `WRONG_FACILITY_DEPLOYMENT` rule to v0.5 or later.
 
 ## Evidence
 

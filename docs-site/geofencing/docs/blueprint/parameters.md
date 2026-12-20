@@ -1,10 +1,10 @@
 # Methodology Parameters
 
-**v0.4 (C4) — Proposed candidate.** The frozen baseline is v0.3. The [Research Log](research-log.md) distinguishes reference results from the checks required before a freeze.
+**v0.4 (Frozen on commit `e63517f`, config hash `8c3ac3bfb569`).** The previous frozen baseline is v0.3. The [Research Log](research-log.md) records the certified freeze gate results and earlier reference studies.
 
-`MobilityAnalyzer`, `SpatialProfiler` and `FacilityValidator` share one immutable `SpatialConfig`. The candidate stamps `methodology_version = "0.4"`, `config_hash` and `code_git_sha` together. The hash covers the canonical country tables and action thresholds; the SHA identifies the code that interprets them. Audit rows also record `country_iso3` and `effective_workdays` ([ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/)).
+`MobilityAnalyzer`, `SpatialProfiler` and `FacilityValidator` share one immutable `SpatialConfig`. v0.4 stamps `methodology_version = "0.4"`, `config_hash` and `code_git_sha` together. The hash covers the canonical country tables and action thresholds; the SHA identifies the code that interprets them. Audit rows also record `country_iso3` and `effective_workdays` ([ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/)).
 
-**Reading the tables.** Value is the proposed default; Since is the version that introduced that value. `in use` does not imply validation. `calibrate` means the setting still needs evidence, including labelled outcomes for the score cut-offs and Track 2/3 rules.
+**Reading the tables.** Value is the v0.4 default; Since is the version that introduced that value. `in use` does not imply validation. `calibrate` means the setting still needs evidence, including labelled outcomes for the score cut-offs and Track 2/3 rules.
 
 ## Sweep dispositions (D7)
 

@@ -2,9 +2,9 @@
 
 This page distinguishes proposed changes from frozen results. See the [Blueprint](technical_blueprint.md) for the method and [Parameters](parameters.md) for its settings. Replay measures operational proxies such as coverage and stability. It cannot establish where a facility is physically located.
 
-## v0.4 (Proposed candidate)
+## v0.4 (Frozen)
 
-**20 December 2026. Not frozen.** v0.4 lets rows without a hardware `device_id` contribute evidence through a browser stand-in, fixes two fix-event edge cases and adds holds that stop unsafe automatic corrections. A browser can help form an anchor or a score, but it never counts as a second hardware device. The candidate has passed an uncommitted implementation rehearsal, not a release freeze. Run artifacts call frozen v0.3 **C0** and the v0.4 candidate **C4**; this section uses the plain names.
+**20 December 2026. Frozen (certified on commit `e63517f`, config hash `8c3ac3bfb569`).** v0.4 lets rows without a hardware `device_id` contribute evidence through a browser stand-in, fixes two fix-event edge cases and adds holds that stop unsafe automatic corrections. A browser can help form an anchor or a score, but it never counts as a second hardware device. The clean-tree freeze gate and separate `v0.3.2` replay passed on commit `e63517f` (`git_clean: true`). Run artifacts call frozen v0.3 **C0** and v0.4 **C4**; this section uses the plain names.
 
 All v0.4 studies used ledger build `20261214T161056Z-775def5` (33 countries, 914,206 rows) and compared against frozen v0.3 (config hash `c4e92f6e477e`). Stability is measured on eight **Tier 1** countries with enough anchored facilities and history for separate early and late windows: ALB, FJI, HND, KAZ, LKA, MNG, UZB and ZAF.
 
@@ -75,7 +75,7 @@ Each study was pre-registered before its outcomes were computed. Every measure b
 | Audit action fields | `recommended_action`, `entity_pins_source` | adds `action_hold_reasons`, `action_hold_reason`, `pin_offset_advisory`, `entity_pins_verified`, `g2_priority` |
 | Audit provenance fields | `config_hash`, `methodology_version` | adds `code_git_sha`, `country_iso3`, `effective_workdays` |
 
-The 14 swept defaults are unchanged; see their [dispositions](parameters.md#sweep-dispositions-d7). Eight are not identifiable from the Track 1 endpoint, two were unexercised, and `other_entity_radius_m`, `device_min_samples` and `min_cluster_device_days` remain under calibration. `operational_hours` stays in use (sweep result `keep_base`). The 50/70 confidence cut-offs also need calibration. The sweep used a one-day BSSID rule, not the v0.4 candidate's three days, and its late-versus-full agreement uses overlapping samples, not independent temporal validation.
+The 14 swept defaults are unchanged; see their [dispositions](parameters.md#sweep-dispositions-d7). Eight are not identifiable from the Track 1 endpoint, two were unexercised, and `other_entity_radius_m`, `device_min_samples` and `min_cluster_device_days` remain under calibration. `operational_hours` stays in use (sweep result `keep_base`). The 50/70 confidence cut-offs also need calibration. The sweep used a one-day BSSID rule, not v0.4's three days, and its late-versus-full agreement uses overlapping samples, not independent temporal validation.
 
 Time handling is unchanged: the ledger's `created_timestamp` is parsed as UTC and converted to facility-local time. Coalescing with `ndt_start_time` is excluded, and [ADR 0015](/gigameter-research/adr/0015-test-timestamp-offline-synced-rows/) remains Proposed.
 
@@ -87,14 +87,14 @@ Time handling is unchanged: the ledger's `created_timestamp` is parsed as UTC an
 *   **Timestamp clock under [ADR 0015](/gigameter-research/adr/0015-test-timestamp-offline-synced-rows/).** `ndt_start_time` coalescing stays out until that ADR is decided.
 *   **Hotspot-share anchor selection.** A finding from the missing-`device_id` study, not acted on in v0.4.
 
-### Validation and Rehearsal Results
+### Validation and Freeze-Gate Results
 
-!!! note "Rehearsal, reference and freeze"
-    The results below come from the **implementation rehearsal** of 20 December 2026: the real v0.4 code run on the pinned build with config hash `8c3ac3bfb569`, from an uncommitted working tree. The [earlier in-memory reference](#earlier-in-memory-reference) came from the 33-country safety replay, which projected the holds onto in-memory candidates and did not run the v0.4 code. A **freeze** requires a clean-tree rerun of the same protocol plus a separate replay against v0.3.2; neither has happened yet.
+!!! note "Freeze certification and earlier reference"
+    The results below come from the **clean-tree freeze gate run** of 20 December 2026 on commit `e63517f` (`git_clean: true`, pinned build `20261214T161056Z-775def5`, config hash `8c3ac3bfb569`, protocol SHA-256 `4f8ad1125df7570f919f8b38f6dfa9526e7d62d519b574711752ecb30b38a9dc`), plus a separate `v0.3.2` replay on the same commit. The [earlier in-memory reference](#earlier-in-memory-reference) came from the 33-country safety replay, which projected the holds onto in-memory candidates and did not run the v0.4 code.
 
 **Headline numbers.** All full-window counts cover 33 countries; stability covers the eight Tier 1 countries.
 
-| Measure | v0.4 candidate | Frozen v0.3 | Difference [95% CI] |
+| Measure | v0.4 (frozen) | Frozen v0.3 | Difference [95% CI] |
 | --- | --- | --- | --- |
 | Conditional stability (each method's decisive pairs) | 2,442/2,625 (93.03%) | 2,383/2,568 (92.80%) | +0.23 pp [−0.29, +0.63] |
 | Paired-intersection stability | 2,369/2,549 (92.94%) | 2,367/2,549 (92.86%) | +0.08 pp [−0.38, +0.46] |
@@ -108,7 +108,7 @@ A stable decision has the same flag and final action in the early and late windo
 *   **Overlapping holds.** All 44 stand-in-only cases fell inside the 647 hardware-gate cases across 33 countries; 25 of the 44 had `g2_priority`. Final hardware-gate counts were 234 in UZB and 71 in LKA, with 36 and four stand-in-only overlaps. The original 232 UZB and 71 LKA gate-bound cases all remained at `FIELD_VERIFY`. Identity recovery left one observed hardware identity in each of three former stand-in-only cases (ALB, BIH, UZB); all three stayed held.
 *   **Hardware-only rebuild.** Of 54 full, 43 early and 37 late pre-hold candidates, **0** had an adverse hardware-only rebuild: no expected adverse holds and no failed unheld corrections. These are window observations, not distinct facilities across windows.
 
-**How the rehearsal was run.** [ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/) fixes the protocol before replay: 33 full windows plus separate early and late windows for each Tier 1 country (49 slices), with the early/late cut frozen at 60% of non-carried events, ties early. Each window starts cold, with no shared mappings, carried state, mobility or anchors. Four checks run in order, stopping at the first failure. All four passed, and all 5,344 full-window audit rows matched the candidate in a separate v0.3.2 replay on flags, scores, tiers, attribution, actions and primary holds.
+**How the freeze gate was run.** [ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/) fixes the protocol before replay: 33 full windows plus separate early and late windows for each Tier 1 country (49 slices), with the early/late cut frozen at 60% of non-carried events, ties early. Each window starts cold, with no shared mappings, carried state, mobility or anchors. Four checks run in order, stopping at the first failure. All four passed, and all 5,344 full-window audit rows matched in a separate `v0.3.2` replay on commit `e63517f` on flags, scores, tiers, attribution, actions and primary holds.
 
 1. **Reproduce the reference.** All 49 slices reproduced frozen v0.3 and the in-memory v0.4 reference.
 2. **Identity refactor alone.** Zero analytical differences.
@@ -122,12 +122,12 @@ The run manifest records build, input and output digests, settings, source and t
 
 #### Earlier in-memory reference
 
-Before the implementation, the 33-country safety replay compared the candidate's hardware-gated action (`action_hardware`) with frozen v0.3 in memory. Its numbers differ slightly from the rehearsal because it did not include the event fixes, identity-recovery boundaries or the implemented holds:
+Before the implementation, the 33-country safety replay compared the candidate's hardware-gated action (`action_hardware`) with frozen v0.3 in memory. Its numbers differ slightly from the freeze gate run because it did not include the event fixes, identity-recovery boundaries or the implemented holds:
 
 *   Conditional stability **92.76% vs 92.80%**, each on its own eligible population. Fixed-population yield **51.36% vs 50.24%**, a difference of **+1.12 pp [+0.07, +2.12]**, with a lower bound near zero.
 *   Projected holds left the same 27 corrections and 1,918 abstentions. It counted 47 stand-in-only cases.
 *   The hardware-only check found no failures among the 54 candidates. Two precision components changed, by −0.2 and +0.1; their median, −0.05, is neither a per-facility delta nor a maximum, because `_raw_score()` rounds each component to tenths. All 54 already had at least two observed devices, so this check says nothing about browser inflation in the wider `HIGH` population.
-*   `HIGH` rose by a net +1,581, without separating gains and losses; the rehearsal supplies that split.
+*   `HIGH` rose by a net +1,581, without separating gains and losses; the freeze gate run supplies that split.
 
 #### Evidence limits
 

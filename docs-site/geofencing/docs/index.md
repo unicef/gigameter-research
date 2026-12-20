@@ -2,7 +2,7 @@
 
 Pillars 1–3 compare school registry pins with Google Wi-Fi geolocation evidence, describe mobility and assess whether observations plausibly belong to the school.
 
-**v0.4 candidate (C4), not frozen.** Browser stand-ins extend coverage when hardware IDs are missing. They cannot authorize corrections. The [blueprint](blueprint/technical_blueprint.md) explains the safeguards; the [Research Log](blueprint/research-log.md) separates reference results from release checks. Use the version picker for published versions.
+**v0.4 (frozen on commit `e63517f`).** Browser stand-ins extend coverage when hardware IDs are missing. They cannot authorize corrections. The [blueprint](blueprint/technical_blueprint.md) explains the safeguards; the [Research Log](blueprint/research-log.md) records the certified freeze gate results and earlier reference studies. Use the version picker for published versions.
 
 ## Pillars
 
