@@ -1,13 +1,15 @@
 # Spatial Intelligence & Geofencing
 
-Pillars 1–3 of GigaMeter Research: turning crowdsourced GigaMeter telemetry into location truth and mobility classifications. Use the version picker in the header to switch methodology versions.
+Pillars 1–3 compare school registry pins with Google Wi-Fi geolocation evidence, describe mobility and assess whether observations plausibly belong to the school.
+
+**v0.4 candidate (C4), not frozen.** Browser stand-ins extend coverage when hardware IDs are missing. They cannot authorize corrections. The [blueprint](blueprint/technical_blueprint.md) explains the safeguards; the [Research Log](blueprint/research-log.md) separates reference results from release checks. Use the version picker for published versions.
 
 ## Pillars
 
 - [Mobility Trajectories](spatial/pillar-1-mobility.md)
 - [Geolocation Quality](spatial/pillar-2-quality.md)
 - [Govt Map Validation](spatial/pillar-3-validation.md)
-- [Worked Examples](spatial/examples.md)
+- [Historical Worked Examples (v0.2 and v0.3)](spatial/examples.md)
 
 ## Blueprints
 

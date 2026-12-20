@@ -8,10 +8,26 @@ Rules: Defaults follow the methodology Parameters page. Every output that
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, replace
+import subprocess
+from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
+from pathlib import Path
 from typing import Any, Tuple
 
 import pandas as pd
+
+
+def _code_sha() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2],
+            text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+_CODE_SHA = _code_sha()
 
 STRATEGY_GOVT_PROXIMITY = "govt_proximity_anchor"
 STRATEGY_TELEMETRY_DOMINANCE = "telemetry_dominance"
@@ -68,12 +84,17 @@ class SpatialConfig:
         ValueError: From `__post_init__` when settings contradict each other.
     """
 
-    methodology_version: str = "0.3"
+    methodology_version: str = "0.4"
 
     # Evidence and time window. Inclusive integer local hours; the end hour
     # covers HH:00–HH:59.
     operational_hours: Tuple[int, int] = (8, 19)
     workdays: Tuple[int, ...] = (0, 1, 2, 3, 4)
+    workdays_by_country: tuple[tuple[str, tuple[int, ...]], ...] = (("UZB", (0, 1, 2, 3, 4, 5)),)
+    _default_workdays: tuple[int, ...] | None = field(default=None, repr=False)
+    pin_offset_hold_countries: tuple[str, ...] = ("BWA", "KEN", "LKA")
+    min_correction_real_devices: int = 2
+    g2_min_shared_days: int = 2
     burst_window_s: float = 300.0
     accuracy_floor_m: float = 1.0
     min_support_device_days: int = 2
@@ -133,6 +154,21 @@ class SpatialConfig:
 
     def __post_init__(self) -> None:
         errors = []
+        countries = tuple(sorted(self.pin_offset_hold_countries))
+        table = tuple(sorted((country, tuple(sorted(days))) for country, days in self.workdays_by_country))
+        codes = [country for country, _ in table]
+        if any(len(c) != 3 or not c.isascii() or not c.isalpha() or not c.isupper() for c in (*codes, *countries)):
+            errors.append("country codes must be uppercase ISO3")
+        if len(set(countries)) != len(countries) or len(set(codes)) != len(table):
+            errors.append("duplicate country override")
+        for _, days in table:
+            if not days or len(set(days)) != len(days) or any(type(d) is not int or d not in range(7) for d in days):
+                errors.append("invalid workdays_by_country")
+        object.__setattr__(self, "workdays_by_country", table)
+        object.__setattr__(self, "pin_offset_hold_countries", countries)
+        for count in (self.min_correction_real_devices, self.g2_min_shared_days):
+            if type(count) is not int or count < 2:
+                errors.append("correction and G2 thresholds must be integers >= 2")
         start_hour, end_hour = self.operational_hours
         if (
             isinstance(start_hour, bool)
@@ -174,11 +210,21 @@ class SpatialConfig:
         if errors:
             raise ValueError("Invalid SpatialConfig: " + "; ".join(errors))
 
+    def for_country(self, country_iso3: str | None) -> "SpatialConfig":
+        """Resolve the operational week without changing the versioned policy."""
+        if not country_iso3:
+            return self
+        default = self._default_workdays or self.workdays
+        days = dict(self.workdays_by_country).get(country_iso3.upper(), default)
+        return replace(self, workdays=days, _default_workdays=default)
+
     def to_dict(self) -> dict:
         """Return the settings as plain JSON-serialisable values."""
-        return json.loads(json.dumps(asdict(self)))
+        settings = asdict(self)
+        settings["workdays"] = settings.pop("_default_workdays") or self.workdays
+        return json.loads(json.dumps(settings))
 
-    @property
+    @cached_property
     def config_hash(self) -> str:
         """Short, stable hash of every setting, for reproducibility stamps."""
         payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
@@ -189,10 +235,13 @@ class SpatialConfig:
         return {
             "methodology_version": self.methodology_version,
             "config_hash": self.config_hash,
+            "code_git_sha": _CODE_SHA,
         }
 
     def with_overrides(self, **changes: Any) -> "SpatialConfig":
         """Return a validated copy with `changes` applied."""
+        if "workdays" in changes:
+            changes["_default_workdays"] = None
         return replace(self, **changes)
 
 

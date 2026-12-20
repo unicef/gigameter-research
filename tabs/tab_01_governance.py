@@ -15,7 +15,7 @@ from tabs.common import DOCS, distance_column, style_accuracy_ecdf, style_daily_
 LEDGER_COLUMNS = {
     "school_id_giga": st.column_config.TextColumn("Facility ID"),
     "school_name": st.column_config.TextColumn("Facility"),
-    "device_id": st.column_config.TextColumn("Device"),
+    "device_id": st.column_config.TextColumn("Observed hardware ID"),
     "local_created_timestamp": st.column_config.DatetimeColumn("Local time", format="YYYY-MM-DD HH:mm"),
     "detected_wifi_ssid": st.column_config.TextColumn("SSID"),
     "detected_wifi_bssid": st.column_config.TextColumn("BSSID"),
@@ -57,7 +57,10 @@ def render_tab_governance(validator: FacilityValidator) -> None:
             border=True,
         )
         st.metric("Facilities", f"{gov['facilities']:,}", border=True)
-        st.metric("Devices", f"{gov['devices']:,}", border=True)
+        st.metric(
+            "Evidence identities", f"{gov['devices']:,}", border=True,
+            help="Hardware and browser identities. The sidebar counts observed hardware only.",
+        )
 
     st.caption("**Signal quality**")
     with st.container(horizontal=True):
@@ -95,10 +98,10 @@ def render_tab_governance(validator: FacilityValidator) -> None:
     left, right = st.columns(2)
     with left.container(border=True):
         st.markdown("**Accuracy radius distribution**")
-        st.plotly_chart(style_accuracy_ecdf(profiler.plot_accuracy_ecdf()), width="stretch")
+        st.plotly_chart(style_accuracy_ecdf(profiler.plot_accuracy_ecdf()), alt="Share of rows within each accuracy radius")
     with right.container(border=True):
         st.markdown("**Daily coverage**")
-        st.plotly_chart(style_daily_coverage(profiler.plot_daily_coverage()), width="stretch")
+        st.plotly_chart(style_daily_coverage(profiler.plot_daily_coverage()), alt="Daily fix events and active identities")
 
     left, right = st.columns(2)
     with left.container(border=True):
@@ -117,12 +120,12 @@ def render_tab_governance(validator: FacilityValidator) -> None:
                 height=380,
             )
             fig.update_layout(template="plotly_white", margin=dict(l=10, r=10, t=10, b=30))
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(fig, alt="Rows by local hour inside and outside operational hours")
         else:
             st.info("No local time in this ledger.")
     with right.container(border=True):
         st.markdown("**Signal strength against accuracy**")
-        st.plotly_chart(profiler.plot_signal_vs_accuracy_density(), width="stretch")
+        st.plotly_chart(profiler.plot_signal_vs_accuracy_density(), alt="Signal strength versus reported accuracy radius")
 
     rows = st.expander("Ledger rows", icon=":material/table:", key="ledger_rows", on_change="rerun")
     with rows:
@@ -131,6 +134,7 @@ def render_tab_governance(validator: FacilityValidator) -> None:
         columns = [c for c in LEDGER_COLUMNS if c in df.columns]
         st.dataframe(
             df[columns],
+            alt="Source observations with local time, hardware, network and location details",
             column_config=LEDGER_COLUMNS,
             hide_index=True,
             width="stretch",

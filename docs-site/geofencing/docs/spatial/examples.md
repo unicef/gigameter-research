@@ -1,6 +1,6 @@
 # Worked Examples: Hard-to-Call Facilities
 
-These examples show where a version of the methodology struggled and how the next version responds. They are illustrations, not rules. Each output is labelled with the methodology version that produced it, and the outputs will change as the method changes.
+These are **historical v0.2 and v0.3 replays**, not v0.4 candidate results. They illustrate how the earlier rules responded to difficult evidence. See [Pillar 3](pillar-3-validation.md#3-correction-eligibility) for the candidate's hardware requirement and overlapping holds.
 
 Identifiers, network names, MAC addresses, and coordinates are removed. Distances are rounded. The method changes these examples led to are summarised in the [Research Log](../blueprint/research-log.md).
 
@@ -20,7 +20,7 @@ Identifiers, network names, MAC addresses, and coordinates are removed. Distance
 | Track 2 | no tags | no tags |
 | Track 3 | — | `UNRESOLVED` (network name does not reference the facility) |
 
-**Why it is hard:** The device is clearly stationary, but a single device on a residential-style network cannot show whether it sits in the facility or somewhere else. The pin may be wrong, or the device may be installed elsewhere.
+**Why it is hard:** The observations fit a stationary pattern, but a single device on a residential-style network cannot show whether it sits in the facility or somewhere else. The pin may be wrong, or the device may be installed elsewhere.
 
 ## Example B: Mostly Wired, One Off-Site Day
 
@@ -38,7 +38,7 @@ Identifiers, network names, MAC addresses, and coordinates are removed. Distance
 
 **Why it is hard:** The first reading suggests the device is at a different facility. The network name instead points to a registry pin that is far off. v0.2 hid a 38 km offset under its mildest flag.
 
-Mean accuracy in the cluster is about 130 m, so the precision factor scores 0. Fifteen days from one stationary device still put the anchor in the `HIGH` tier. The action stays `FIELD_VERIFY` because a correction needs at least two devices.
+In v0.3 the mean reported uncertainty radius of about 130 m scored 0 for precision. Fifteen days from one stationary device still put the anchor in the `HIGH` tier. The action stayed `FIELD_VERIFY` because v0.3 required at least two devices for a correction.
 
 ## Example C: Commuter Laptop Over a School Holiday
 

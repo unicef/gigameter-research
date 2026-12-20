@@ -45,6 +45,39 @@ LOCAL_TIME_COLUMNS = (
 _CLOCK_COLUMNS = ("local_created_timestamp", "local_hour")
 _GOVT_COLUMNS = ("govt_latitude", "govt_longitude")
 PIN_MATCH_M = 1.0
+_COALESCE = True  # Disabled only in isolated ADR 0022 comparison stages.
+_OBSERVATION_COLUMNS = (
+    "measurement_id", "school_id_giga", "detected_latitude", "detected_longitude",
+    "detected_location_accuracy", "detected_wifi_bssid", "detected_wifi_ssid",
+    "device_id", "browser_id", "created_timestamp",
+)
+
+
+def _evidence_device_keys(frame: pd.DataFrame) -> pd.Series:
+    """Derive private analysis keys from raw observations in this slice only."""
+    keys = "hardware:" + frame["device_id"].astype("string")
+    if "browser_id" in frame and keys.isna().any():
+        browser = frame["browser_id"].astype("string")
+        if _COALESCE:
+            # Null schools and null browsers cannot establish a mapping.
+            paired = keys.groupby([frame["school_id_giga"], browser], sort=False)
+            unique = paired.transform("nunique").eq(1)
+            keys = keys.fillna(paired.transform("first").where(unique))
+        keys = keys.fillna("browser:" + browser)
+    if keys.isna().any() and "measurement_id" in frame:
+        measurement = frame["measurement_id"].astype("string")
+        keys = keys.fillna("nullrow:" + measurement.mask(measurement.duplicated(False)))
+    missing = keys.isna()
+    if missing.any():
+        # Non-ledger inputs may lack a unique measurement. Fingerprint only
+        # observation fields, never the index or a previously derived key.
+        columns = [name for name in _OBSERVATION_COLUMNS if name in frame]
+        token = pd.util.hash_pandas_object(frame.loc[missing, columns], index=False)
+        occurrence = token.groupby(token, sort=False).cumcount()
+        keys.loc[missing] = (
+            "nullrow:synthetic:" + token.astype(str) + ":" + occurrence.astype(str)
+        )
+    return keys
 
 
 def canonicalize_telemetry_columns(telemetry_df: pd.DataFrame) -> pd.DataFrame:
@@ -313,7 +346,8 @@ class TelemetryLoader:
                 and this is omitted.
 
         Returns:
-            A copy of the telemetry frame with canonical identifiers, optional
+            A copy with nullable raw `device_id`, `evidence_device_key`
+            recomputed from this slice's identifiers, optional
             Wi-Fi columns under their canonical names, `govt_latitude` and
             `govt_longitude` when a schools row matches, and local-time
             columns `tz_name`, `local_created_timestamp`, `local_date`,
@@ -348,6 +382,7 @@ class TelemetryLoader:
             )
             frame = enrich_telemetry_with_local_time(frame, timestamp_col=timestamp_col)
         _require_columns(frame, REQUIRED_TELEMETRY_COLUMNS + LOCAL_TIME_COLUMNS)
+        frame["evidence_device_key"] = _evidence_device_keys(frame)
         return frame
 
     def _read_source(

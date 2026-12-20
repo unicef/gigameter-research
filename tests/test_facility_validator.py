@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 
+from ledger_fixtures import fake_build
+from src.utils.ledger_store import resolve_ledger
 from src.spatial_intelligence.config import DEFAULT_CONFIG
 from src.spatial_intelligence.facility_validator import (
     ACTION_AWAIT,
@@ -51,7 +53,9 @@ def _evaluate(df, school_id, **kwargs):
 def _two_stationary_devices(govt):
     rows = []
     start = datetime(2026, 3, 2)
-    for device, bssid in (("DEV_1", "aa:00:00:00:00:01"), ("DEV_2", "aa:00:00:00:00:02")):
+    for number in (1, 2):
+        device = f"DEV_{number}"
+        bssid = ":".join(("aa", "00", "00", "00", "00", f"{number:02d}"))
         for day in range(14):
             when = start + timedelta(days=day)
             if when.weekday() >= 5:
@@ -118,13 +122,94 @@ def test_unresolved_disagreement_is_ambiguous():
     assert res["score_cluster_id"] == res["strategy_candidates"]["telemetry_dominance"]
 
 
-def test_two_stationary_devices_far_from_pin_submit_a_correction():
-    _, res = _evaluate(_two_stationary_devices(offset(ORIGIN, 0, 5_000)), "SCH_S")
+def _snapshot(tmp_path, country="QQA", *, nearby=False):
+    lat, lon = offset(ORIGIN, 0, 5_000)
+    rows = [("SCH_S", lat, lon)]
+    if nearby:
+        rows.append(("OTHER", *offset(ORIGIN, 11.6, 1)))
+    pins = pd.DataFrame(rows, columns=["school_id_giga", "latitude", "longitude"])
+    fake_build(tmp_path, country, "example", pins=pins)
+    return resolve_ledger(country, "example", environ={"GIGAMETER_LEDGER_DIR": str(tmp_path)})
+
+
+def test_two_stationary_devices_far_from_pin_submit_a_correction(tmp_path):
+    _, res = _evaluate(_two_stationary_devices(offset(ORIGIN, 0, 5_000)), "SCH_S",
+                       country_iso3="QQA", entity_pins=_snapshot(tmp_path))
 
     assert res["location_verification_flag"] == FLAG_MISMATCH
     assert res["location_confidence_level"] == "HIGH"
     assert res["anchor_support_devices"] == 2
     assert res["recommended_action"] == ACTION_SUBMIT
+    assert res["entity_pins_verified"] and res["action_hold_reasons"] == []
+    assert res["action_hold_reason"] is None
+    assert res["real_device_count"] == res["evidence_device_count"] == 2
+
+
+@pytest.mark.parametrize("pins", [None, pd.DataFrame(), pd.DataFrame({
+    "school_id_giga": ["SCH_S"], "latitude": [10.0], "longitude": [20.0],
+})])
+def test_unverified_pins_fail_closed(pins):
+    _, res = _evaluate(_two_stationary_devices(offset(ORIGIN, 0, 5_000)), "SCH_S", entity_pins=pins)
+    assert not res["entity_pins_verified"]
+    assert res["recommended_action"] == ACTION_FIELD_VERIFY
+    assert res["action_hold_reason"] == "PINS_INCOMPLETE"
+
+
+@pytest.mark.parametrize("hardware", [False, True])
+def test_matching_ssid_needs_hardware_to_exempt_nearby_pin(tmp_path, hardware):
+    df = _two_stationary_devices(offset(ORIGIN, 0, 5_000))
+    df["school_name"] = "School River"
+    extra = df[df.device_id == "DEV_1"].copy()
+    extra["browser_id"] = "standin"
+    extra["device_id"] = "DEV_3" if hardware else None
+    extra["detected_wifi_ssid"] = "River"
+    _, res = _evaluate(pd.concat([df, extra], ignore_index=True), "SCH_S",
+                       entity_pins=_snapshot(tmp_path, nearby=True), country_iso3="QQA")
+    assert res["nearest_other_entity_distance_m"] == pytest.approx(11.1, abs=0.1)
+    assert res["entity_attribution_flag"] == ATTRIBUTION_CONSISTENT
+    assert res["recommended_action"] == (ACTION_SUBMIT if hardware else ACTION_FIELD_VERIFY)
+    assert res["action_hold_reasons"] == ([] if hardware else ["OTHER_ENTITY_NEARBY"])
+
+
+@pytest.mark.parametrize("country", ["BWA", "KEN", "LKA"])
+def test_overlapping_holds_and_advisory_on_non_candidates(tmp_path, country):
+    df = _two_stationary_devices(offset(ORIGIN, 0, 5_000))
+    df["browser_id"] = df.pop("device_id")
+    df["device_id"] = None
+    validator, res = _evaluate(df, "SCH_S", entity_pins=_snapshot(tmp_path, country, nearby=True),
+                               country_iso3=country)
+    assert validator.evaluate_facility_location_confidence("missing")["pin_offset_advisory"]
+    assert res["pin_offset_advisory"] and res["g2_priority"]
+    assert res["support_basis"] == "standin" and res["real_device_count"] == 0
+    assert res["recommended_action"] == ACTION_FIELD_VERIFY
+    assert res["action_hold_reason"] == "COUNTRY_PIN_OFFSET"
+    assert res["action_hold_reasons"] == [
+        "COUNTRY_PIN_OFFSET", "OTHER_ENTITY_NEARBY", "STANDIN_ONLY_SUPPORT", "HARDWARE_GATE",
+    ]
+
+
+def test_uzb_saturday_is_an_effective_workday():
+    df = _two_stationary_devices(ORIGIN)
+    df["local_created_timestamp"] = pd.Timestamp("2026-03-07 09:00")
+    validator, res = _evaluate(df, "SCH_S", country_iso3="UZB")
+    assert validator.spatial_profiler.fix_event_rows["is_workday"].all()
+    assert res["country_iso3"] == "UZB" and tuple(res["effective_workdays"]) == tuple(range(6))
+
+
+def test_recovered_browser_match_in_mixed_event_cannot_borrow_hardware(tmp_path):
+    df = _two_stationary_devices(offset(ORIGIN, 0, 5_000))
+    df["school_name"] = "School River"
+    df["browser_id"] = df["device_id"]
+    recovered = df.copy()
+    recovered["device_id"] = None
+    recovered["detected_wifi_ssid"] = "River"
+    both = pd.concat([recovered, df], ignore_index=True)
+    both["measurement_id"] = range(len(both))
+    _, res = _evaluate(both, "SCH_S", entity_pins=_snapshot(tmp_path, nearby=True), country_iso3="QQA")
+    assert res["support_basis"] == "mixed"
+    assert res["real_device_count"] == res["evidence_device_count"] == 2
+    assert res["ssid_name_match"] and not res["hardware_ssid_name_match"]
+    assert res["action_hold_reasons"] == ["OTHER_ENTITY_NEARBY"]
 
 
 def test_pin_at_the_anchor_is_verified():

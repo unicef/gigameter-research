@@ -14,9 +14,9 @@ Keep methodology numbers only in `SpatialConfig` and on the Parameters page. Do 
 
 Read `operational_hours` from that same config. It was the setting that broke this rule; v0.3.1 wires it back. See [ADR 0011](0011-operational-hours.md).
 
-## Open questions
+## Country overrides
 
-The policy for versioning per-country overrides is not decided. `workdays` is one config value today, not resolved per country.
+[ADR 0022](0022-provenance-and-freeze-gate.md) resolves the v0.4 override policy: version the entire immutable country table and stamp the effective workdays separately.
 
 ## Evidence
 

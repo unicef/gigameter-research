@@ -18,6 +18,10 @@ The docs version is the Spatial Intelligence & Geofencing methodology version an
 
 Keep `pyproject.toml` `version` equal to the release tag.
 
+## v0.4 replay
+
+[ADR 0022](0022-provenance-and-freeze-gate.md) specifies the additional equivalence gate and private gitignored replay location for v0.4. A rehearsal does not authorize publication.
+
 ## Open questions
 
 Per-track sites and track-prefixed tags are proposed in [ADR 0016](0016-per-track-documentation-sites.md). Existing tags `v0.3.0`, `v0.3.1`, and `v0.3.2` stay as they are. `pyproject.toml` was left at `0.3.0.dev0` through `v0.3.0` and `v0.3.1` and set to `0.3.2` with tag `v0.3.2`.
@@ -26,5 +30,5 @@ Per-track sites and track-prefixed tags are proposed in [ADR 0016](0016-per-trac
 
 - `README.md`, Versioning: geofencing docs are published with `mike deploy --deploy-prefix geofencing --update-aliases --title "v0.3" v0.3 latest`.
 - [Research Log](/gigameter-research/geofencing/latest/blueprint/research-log/): status is frozen after replay validation. The "Operational-hours wiring" entry chooses no new version label.
-- `scripts/replay_versions.py`: outputs go to `--out`, default `/tmp/gigameter-replay`.
+- `scripts/replay_versions.py`: outputs go to `--out`; do not use a system temporary directory for private artifacts.
 - `pyproject.toml`: `version = "0.3.2"`.

@@ -4,15 +4,19 @@ Lower-level functions used by the analysis classes. They are useful on their own
 
 ## Output Values
 
-The string values that appear in outputs. Each is also a constant in the module named, so code can compare against the constant instead of a literal.
+Values in the v0.4 candidate contract. Where shown, the module and constant prefix identify the corresponding source definitions.
 
 **Track 1 flags** (`facility_validator`, `FLAG_*`): `VERIFIED_ACCURATE`, `CAMPUS_DISPERSION`, `GOVT_PIN_MISMATCH`, `AMBIGUOUS_MULTI_CLUSTER`, `UNSTABLE_MOBILE_ONLY`, `NO_GOVT_PIN_AVAILABLE`, `INSUFFICIENT_DATA`.
 
-**Recommended actions** (`facility_validator`, `ACTION_*`): `SUBMIT_CORRECTION`, `FIELD_VERIFY`, `AWAIT_DATA`, `NONE`.
+**Recommended actions** (`facility_validator`, `ACTION_*`): `SUBMIT_CORRECTION`, `FIELD_VERIFY`, `AWAIT_DATA`, `NONE`. `FIELD_VERIFY` is an abstention (not auto-actionable).
 
 **Track 3 attribution** (`facility_validator`, `ATTRIBUTION_*`): `CONSISTENT`, `OTHER_ENTITY_NEARBY`, `UNRESOLVED`.
 
-**Track 3 pin source** (`facility_validator`, `PINS_FROM_*`): `entity_pins` (passed in), `delta_sharing` (loaded), `telemetry_pins` (only facilities in the telemetry).
+**Pin source** (`entity_pins_source`): `entity_pins` (supplied), `delta` (live source) or `telemetry` (only observed schools). `entity_pins_verified` is independent of this label.
+
+**Score-cluster support** (`support_basis`): `device_id`, `standin`, `mixed`, `none`.
+
+**Correction holds**, in priority order: `PINS_INCOMPLETE`, `COUNTRY_PIN_OFFSET`, `OTHER_ENTITY_NEARBY`, `STANDIN_ONLY_SUPPORT`, `HARDWARE_GATE`. `action_hold_reasons` keeps all applicable codes. `action_hold_reason` is the first or null. Neither `g2_priority` nor `pin_offset_advisory` is a reason code.
 
 **Mobility classes** (`mobility_analyzer.MOBILITY_CLASSES`): `STATIONARY`, `COMMUTER`, `RELOCATED`, `HIGH_MOBILITY`, `INSUFFICIENT_EVIDENCE`.
 
@@ -25,6 +29,8 @@ The string values that appear in outputs. Each is also a constant in the module 
 Their meaning is defined in the [Blueprint](../blueprint/technical_blueprint.md). Colours used for these values in plots are in `src.spatial_intelligence.palette`.
 
 ## Fix Events
+
+For v0.4, use a fresh slice with typed evidence keys. A school change splits an event but preserves the identical-fix run and its original network. Resolve timestamp ties by stable observation content, not input order. Aggregate origins explicitly for mixed events and exclude `nullrow:` sentinels from device-day support. See [ADR 0021](/gigameter-research/adr/0021-evidence-identity-and-events/).
 
 ::: src.spatial_intelligence.fix_events.mark_fix_events
 

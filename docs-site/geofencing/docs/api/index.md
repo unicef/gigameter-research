@@ -1,28 +1,34 @@
 # Python API Overview
 
-The spatial methodology is implemented in the `src.spatial_intelligence` package, with data loading in `src.utils`. This page shows how the pieces fit together. The pages that follow document every public class and function, generated from the code.
+The spatial methodology lives in `src.spatial_intelligence`, with data loading in `src.utils`. These pages describe the **v0.4 candidate (C4)**. The generated signatures and docstrings reflect the checked-out source; the candidate contract is not a frozen release.
 
 Code is imported from the repository root, for example `from src.spatial_intelligence.facility_validator import FacilityValidator`. Run notebooks and scripts with the repository root as the working directory.
 
 ## Quick Start
 
-`FacilityValidator` runs the whole chain, so most analyses start and end with it:
+`FacilityValidator` runs the whole chain. For an exploratory comparison of analytical flags, resolve the exact build and supply its country pin table. This example passes a plain DataFrame; **it does not verify the snapshot or authorize corrections**.
 
 ```python
-from src.spatial_intelligence.facility_validator import FacilityValidator
+import pandas as pd
 
+from src.spatial_intelligence.facility_validator import FacilityValidator
+from src.utils.ledger_store import resolve_ledger
+
+build = resolve_ledger("UZB", "20261214T161056Z-775def5")
 validator = FacilityValidator(
-    file_path="data/spatial_confidence_ledger/XXX/XXX_ledger.csv",
+    file_path=build.ledger_path,
+    country_iso3=build.iso3,
+    entity_pins=pd.read_parquet(build.pins_path),
 )
 
 audit = validator.run_national_facility_audit()   # one row per facility
 audit["location_verification_flag"].value_counts()
 
 one = validator.evaluate_facility_location_confidence(audit["school_id_giga"].iloc[0])
-one["recommended_action"], one["score_breakdown"]
+one["entity_attribution_flag"], one["score_breakdown"]
 ```
 
-The audit columns are described in [Blueprint Section 7](../blueprint/technical_blueprint.md#7-output-schema). Every row carries `methodology_version` and `config_hash`, so results from different settings can be told apart.
+The [candidate audit](../blueprint/technical_blueprint.md#7-output-schema) records `methodology_version`, `code_git_sha`, `config_hash`, `country_iso3` and `effective_workdays`. Pass the country explicitly even if the ledger already includes official pins.
 
 Telemetry can come from three sources; give exactly one:
 
@@ -32,7 +38,7 @@ Telemetry can come from three sources; give exactly one:
 | `file_path` | A `.csv` or `.parquet` ledger |
 | `query_name` and `query_params` | A SQL template under `sql/`, run against the database configured in `.env` |
 
-Official pins come from the ledger when it has `govt_latitude` and `govt_longitude`, otherwise from Delta Sharing with `country_iso3`. Track 3 needs the pins of every facility in the country, not only those in the telemetry; pass `country_iso3="XXX", load_entity_pins=True` to load them, or pass a table as `entity_pins`. `validator.entity_pins_source` records which was used.
+The ledger carries each school's own pin. Track 3 also needs schools without telemetry, so use the **same build's** `pins.parquet`. Build-backed audits must verify the country, build ID, pin bytes and row count against the manifest before preparing the table. `resolve_ledger` finds files but does not verify them. An unverified audit holds correction candidates with `PINS_INCOMPLETE`; v0.4 replay rejects unverified inputs and never falls back to live Delta. See [Data Loading](loading.md).
 
 ## Processing Order
 
@@ -40,11 +46,11 @@ Constructing a `FacilityValidator` runs these steps once. Results are cached, so
 
 | Step | Component | What it produces |
 | --- | --- | --- |
-| 1 | [`TelemetryLoader`](loading.md) | Canonical columns, official pins, local time |
-| 2 | [`SpatialProfiler`](profiler.md) (on construction) | Hotspot and BSSID mobility tags, fix events |
-| 3 | [`MobilityAnalyzer`](mobility.md) | One mobility class per device |
-| 4 | [`SpatialProfiler.build_facility_spatial_summary`](profiler.md) | Observation clusters and one anchor per facility |
-| 5 | [`FacilityValidator`](validator.md) | S\_raw and the three tracks per facility |
+| 1 | [`TelemetryLoader`](loading.md) | Canonical columns, typed evidence identities, official pins, facility-local time |
+| 2 | [`SpatialProfiler`](profiler.md) (on construction) | Fix events with observed and recovered support, hotspot and BSSID mobility tags |
+| 3 | [`MobilityAnalyzer`](mobility.md) | One mobility class per evidence identity |
+| 4 | [`SpatialProfiler.build_facility_spatial_summary`](profiler.md) | Observation clusters and an anchor when resolved |
+| 5 | [`FacilityValidator`](validator.md) | Score and three analytical tracks, then action, overlapping holds and review priority |
 
 The intermediate objects stay available on the validator:
 
@@ -65,7 +71,12 @@ All numeric settings live in one [`SpatialConfig`](config.md). To try a differen
 from src.spatial_intelligence.config import DEFAULT_CONFIG
 
 config = DEFAULT_CONFIG.with_overrides(anchor_eps_m=200.0)
-validator = FacilityValidator(file_path=..., config=config)
+validator = FacilityValidator(
+    file_path=build.ledger_path,
+    country_iso3=build.iso3,
+    entity_pins=pd.read_parquet(build.pins_path),
+    config=config,
+)
 ```
 
 The copy is validated when it is created, and its `config_hash` differs from the default, so its outputs are stamped accordingly. The defaults and their reasons are on the [Parameters](../blueprint/parameters.md) page.
@@ -77,11 +88,11 @@ The copy is validated when it is created, and its `config_hash` differs from the
 ```python
 from src.spatial_intelligence.mobility_analyzer import MobilityAnalyzer
 
-mobility = MobilityAnalyzer(file_path=...)
-devices = mobility.generate_facility_mobility_report()   # one row per device
+mobility = MobilityAnalyzer(file_path=build.ledger_path, country_iso3=build.iso3)
+devices = mobility.generate_facility_mobility_report()   # one row per evidence identity
 ```
 
-Run alone, `MobilityAnalyzer` measures the geofence audit against each device's dominant cluster, because no facility anchors are known yet.
+Run alone, `MobilityAnalyzer` measures displacement against each identity's dominant supported cluster when available. For independent windows, slice before identity recovery and start a new analysis for each slice.
 
 ## Plots
 

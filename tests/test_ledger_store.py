@@ -42,7 +42,9 @@ def test_resolve_without_build_id_follows_latest(tmp_path):
     assert build.ledger_path == build_dir / "ledger.parquet"
     assert build.pins_path == build_dir / "pins.parquet"
     assert build.manifest_path == build_dir / "manifest.json"
-    assert build.manifest == {"build_id": NEW_BUILD, "country_iso3": COUNTRY_A}
+    assert build.manifest["build_id"] == NEW_BUILD
+    assert build.manifest["country_iso3"] == COUNTRY_A
+    assert build.manifest["pins"]["rows"] == build.manifest["ledger"]["rows"] == 1
 
 
 def test_resolve_with_build_id_returns_that_exact_build(tmp_path):

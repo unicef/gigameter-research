@@ -9,6 +9,7 @@ Rules: Device mobility runs first, then anchor selection, then scoring. The
        a flag.
 """
 
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
@@ -23,9 +24,14 @@ from src.utils.data_loader import (
     prepare_schools_frame,
 )
 
+from src.utils.ledger_store import Build
+
+from . import fix_events
 from .config import DEFAULT_CONFIG, STRATEGY_TELEMETRY_DOMINANCE, SpatialConfig
 from .geo import haversine_m, max_pairwise_distance_m
 from .mobility_analyzer import MobilityAnalyzer
+from .name_match import ssid_matches_name
+from .snapshots import verified_pins
 from .palette import (
     ACTION_COLORS,
     ACTION_ORDER,
@@ -61,8 +67,8 @@ ATTRIBUTION_OTHER_NEARBY = "OTHER_ENTITY_NEARBY"
 ATTRIBUTION_UNRESOLVED = "UNRESOLVED"
 
 PINS_FROM_TABLE = "entity_pins"
-PINS_FROM_DELTA = "delta_sharing"
-PINS_FROM_TELEMETRY = "telemetry_pins"
+PINS_FROM_DELTA = "delta"
+PINS_FROM_TELEMETRY = "telemetry"
 
 MOBILITY_COUNT_KEYS = {
     "STATIONARY": "stationary",
@@ -115,7 +121,7 @@ class FacilityValidator:
         geofence_radius_m: Optional[float] = None,
         strategies: Optional[Sequence[str]] = None,
         config: SpatialConfig = DEFAULT_CONFIG,
-        entity_pins: Optional[pd.DataFrame] = None,
+        entity_pins: Build | pd.DataFrame | None = None,
         load_entity_pins: bool = False,
     ) -> None:
         """
@@ -128,7 +134,7 @@ class FacilityValidator:
             file_path: `.csv` or `.parquet` ledger path.
             query_name: SQL template stem under `sql/`.
             query_params: Placeholder values for the SQL template.
-            country_iso3: Country code used to load Delta school pins.
+            country_iso3: Country for operational workdays, advisories and pin verification.
             schools_df: Official school metadata used when govt pins are absent.
             timestamp_col: UTC timestamp column used during local-time enrichment.
             db: Optional database client. Built from `.env` when a query needs one.
@@ -137,7 +143,7 @@ class FacilityValidator:
             geofence_radius_m: Overrides `config.geofence_radius_m`.
             strategies: Overrides `config.strategies`.
             config: Methodology settings.
-            entity_pins: Country table of official pins for Track 3, with
+            entity_pins: Resolved Build for verified pins or an unverified table for Track 3, with
                 `school_id_giga` (or `giga_id_school`), `latitude`, and
                 `longitude`.
             load_entity_pins: Load the Track 3 table from Delta Sharing with
@@ -151,15 +157,23 @@ class FacilityValidator:
             overrides["geofence_radius_m"] = float(geofence_radius_m)
         if strategies is not None:
             overrides["strategies"] = tuple(strategies)
-        self.config = config.with_overrides(**overrides) if overrides else config
+        if isinstance(entity_pins, Build):
+            country_iso3 = country_iso3 or entity_pins.iso3
+        self.country_iso3 = (country_iso3 or "").strip().upper()
+        self.config = config.with_overrides(**overrides).for_country(self.country_iso3)
+        self.pin_offset_advisory = self.country_iso3 in self.config.pin_offset_hold_countries
         self.geofence_radius_m = self.config.geofence_radius_m
 
+        self.entity_pins_verified = False
+        if isinstance(entity_pins, Build):
+            entity_pins = verified_pins(entity_pins, self.country_iso3)
+            self.entity_pins_verified = True
         self.df = TelemetryLoader().load(
             telemetry_df=telemetry_df,
             file_path=file_path,
             query_name=query_name,
             query_params=query_params,
-            country_iso3=country_iso3,
+            country_iso3=None if self.entity_pins_verified else country_iso3,
             schools_df=schools_df,
             timestamp_col=timestamp_col,
             db=db,
@@ -168,6 +182,10 @@ class FacilityValidator:
         self.valid_geo_df = self.df[
             self.df["detected_latitude"].notna() & self.df["detected_longitude"].notna()
         ].copy()
+        if self.entity_pins_verified and "iso3_code" in self.df:
+            if not self.df["iso3_code"].dropna().eq(self.country_iso3).all():
+                raise ValueError("Telemetry country does not match build")
+        self._school_rows = self.valid_geo_df.groupby("school_id_giga", sort=False).indices
 
         self.spatial_profiler = SpatialProfiler(self.valid_geo_df, config=self.config)
         self.mobility_analyzer = MobilityAnalyzer(
@@ -181,9 +199,15 @@ class FacilityValidator:
         self.mobility_analyzer.set_facility_anchors(self.facility_summary)
         self.facility_clusters = self.spatial_profiler.facility_clusters
         self.facility_events = self.spatial_profiler.facility_events
+        self._event_groups = (
+            self.facility_events.groupby(["school_id_giga", "facility_cluster_id"], sort=False).indices
+            if self.facility_events is not None and not self.facility_events.empty else {}
+        )
 
+        pin_columns = ["school_id_giga", "govt_latitude", "govt_longitude"]
         if entity_pins is not None:
-            self.entity_pins = prepare_schools_frame(entity_pins)
+            self.entity_pins = (prepare_schools_frame(entity_pins) if not entity_pins.empty
+                                else pd.DataFrame(columns=pin_columns))
             self.entity_pins_source = PINS_FROM_TABLE
         elif load_entity_pins:
             if not country_iso3:
@@ -192,7 +216,6 @@ class FacilityValidator:
             self.entity_pins = prepare_schools_frame(store.load_table(country_iso3))
             self.entity_pins_source = PINS_FROM_DELTA
         else:
-            pin_columns = ["school_id_giga", "govt_latitude", "govt_longitude"]
             self.entity_pins = (
                 self.facility_summary[pin_columns].reset_index(drop=True)
                 if not self.facility_summary.empty
@@ -200,6 +223,7 @@ class FacilityValidator:
             )
             self.entity_pins_source = PINS_FROM_TELEMETRY
         self.entity_pins = self.entity_pins.dropna(subset=["govt_latitude", "govt_longitude"])
+        self.entity_pins_verified = self.entity_pins_verified and not self.entity_pins.empty
 
         self._summary_by_id = (
             self.facility_summary.set_index("school_id_giga", drop=False)
@@ -224,9 +248,7 @@ class FacilityValidator:
         events = self.facility_events
         if cluster_id is None or events is None or events.empty:
             return pd.DataFrame()
-        return events[
-            (events["school_id_giga"] == school_id) & (events["facility_cluster_id"] == cluster_id)
-        ]
+        return events.iloc[self._event_groups.get((school_id, cluster_id), [])]
 
     def _device_results(self, device_ids: List[str]) -> List[Dict[str, Any]]:
         results = []
@@ -268,7 +290,7 @@ class FacilityValidator:
         best_days = fixed.groupby("detected_wifi_bssid")["local_date"].nunique().max() if not fixed.empty else 0
         bssid = full_bssid if best_days >= cfg.bssid_full_days else partial_bssid
 
-        device_days = events[["device_id", "local_date"]].drop_duplicates().shape[0]
+        device_days = self._supported_events(events)[["evidence_device_key", "local_date"]].drop_duplicates().shape[0]
         depth = min(cfg.depth_max, cfg.depth_max * device_days / cfg.depth_full_device_days)
 
         accuracy = pd.to_numeric(events.get("detected_location_accuracy"), errors="coerce")
@@ -311,18 +333,52 @@ class FacilityValidator:
         return FLAG_MISMATCH
 
     @staticmethod
-    def _recommended_action(flag: str, level: str, anchor_devices: int) -> str:
+    def _supported_events(events: pd.DataFrame) -> pd.DataFrame:
+        if events.empty or not fix_events._EVENT_FIXES:
+            return events
+        return events[~events["evidence_device_key"].str.startswith("nullrow:")]
+
+    def _corroborated(self, events: pd.DataFrame, school_name: str) -> bool:
+        """A mixed burst must not lend its hardware ID to a browser's SSID."""
+        rows = self.spatial_profiler.fix_event_rows
+        observed = rows.loc[rows["fix_event_id"].isin(events["fix_event_id"]) & rows["device_id"].notna()]
+        matches = [s for s in observed["detected_wifi_ssid"].dropna().unique()
+                   if ssid_matches_name([s], school_name, self.config)]
+        days = observed.loc[observed["detected_wifi_ssid"].isin(matches), ["device_id", "local_date"]]
+        return len(days.drop_duplicates()) >= self.config.min_support_device_days
+
+    def _g2_priority(self, events: pd.DataFrame) -> bool:
+        browsers = events[events["evidence_device_key"].str.startswith("browser:")]
+        days = browsers.groupby("evidence_device_key")["local_date"].agg(set)
+        return any(len(a & b) >= self.config.g2_min_shared_days for a, b in combinations(days, 2))
+
+    def _recommended_action(
+        self, flag: str, level: str, real: int, evidence: int,
+        other_distance: float, hardware_match: bool,
+    ) -> tuple[str, list[str]]:
+        """Keep analytical flags intact and record every overlapping correction hold."""
         if flag in (FLAG_INSUFFICIENT, FLAG_UNSTABLE):
-            return ACTION_AWAIT
+            return ACTION_AWAIT, []
         if flag == FLAG_AMBIGUOUS:
-            return ACTION_FIELD_VERIFY
+            return ACTION_FIELD_VERIFY, []
         if level == "LOW":
-            return ACTION_AWAIT
+            return ACTION_AWAIT, []
         if flag == FLAG_VERIFIED:
-            return ACTION_NONE
-        if flag == FLAG_MISMATCH and level == "HIGH" and anchor_devices >= 2:
-            return ACTION_SUBMIT
-        return ACTION_FIELD_VERIFY
+            return ACTION_NONE, []
+        if flag != FLAG_MISMATCH or level != "HIGH":
+            return ACTION_FIELD_VERIFY, []
+        holds = []
+        if not self.entity_pins_verified:
+            holds.append("PINS_INCOMPLETE")
+        if self.pin_offset_advisory:
+            holds.append("COUNTRY_PIN_OFFSET")
+        if pd.notna(other_distance) and other_distance <= self.config.other_entity_radius_m and not hardware_match:
+            holds.append("OTHER_ENTITY_NEARBY")
+        if real < self.config.min_correction_real_devices:
+            if evidence >= self.config.min_correction_real_devices:
+                holds.append("STANDIN_ONLY_SUPPORT")
+            holds.append("HARDWARE_GATE")
+        return (ACTION_FIELD_VERIFY if holds else ACTION_SUBMIT), holds
 
     def _p_coherence(self, split_m: float) -> float:
         cfg = self.config
@@ -387,6 +443,14 @@ class FacilityValidator:
         if school_id_giga in self._evaluation_cache:
             return self._evaluation_cache[school_id_giga]
         cfg = self.config
+        provenance = {
+            **cfg.provenance(),
+            "country_iso3": self.country_iso3,
+            "effective_workdays": cfg.workdays,
+            "entity_pins_source": self.entity_pins_source,
+            "entity_pins_verified": self.entity_pins_verified,
+            "pin_offset_advisory": self.pin_offset_advisory,
+        }
 
         if school_id_giga not in self._summary_by_id.index:
             result = {
@@ -403,33 +467,48 @@ class FacilityValidator:
                 "total_scans": 0,
                 "distinct_devices": 0,
                 **{f"{key}_devices_count": 0 for key in MOBILITY_COUNT_KEYS.values()},
-                **cfg.provenance(),
+                "evidence_device_count": 0,
+                "real_device_count": 0,
+                "support_basis": "none",
+                "action_hold_reason": None,
+                "action_hold_reasons": [],
+                "g2_priority": False,
+                "hardware_ssid_name_match": False,
+                "contributing_centroids": 0,
+                "hardware_centroids": 0,
+                **provenance,
             }
             self._evaluation_cache[school_id_giga] = result
             return result
 
         summary = self._summary_by_id.loc[school_id_giga]
-        facility_devices = sorted(
-            self.valid_geo_df.loc[self.valid_geo_df["school_id_giga"] == school_id_giga, "device_id"]
-            .dropna()
-            .unique()
-        )
+        facility_rows = self.valid_geo_df.iloc[self._school_rows[school_id_giga]]
+        facility_devices = sorted(self._supported_events(facility_rows)["evidence_device_key"].unique())
         device_results = self._device_results(facility_devices)
         classes = [d["mobility_class"] for d in device_results]
         counts = {key: classes.count(cls) for cls, key in MOBILITY_COUNT_KEYS.items()}
 
         score_cluster = self._score_cluster_id(summary)
         cluster_events = self._cluster_events(school_id_giga, score_cluster)
-        cluster_devices = (
-            sorted(cluster_events["device_id"].dropna().unique()) if not cluster_events.empty else []
-        )
-        contributing = [d for d in device_results if d["device_id"] in set(cluster_devices)]
+        support = self._supported_events(cluster_events)
+        keys = set(support["evidence_device_key"]) if not support.empty else set()
+        observed = set(support["device_id"].dropna()) if not support.empty else set()
+        standin = not support.empty and bool(support["has_standin"].any())
+        basis = ("mixed" if standin else "device_id") if observed else ("standin" if standin else "none")
+        contributing = [d for d in device_results if d["evidence_device_key"] in keys]
+        centroids = [d for d in contributing if d["dominant_cluster_id"] is not None]
 
         breakdown = self._raw_score(cluster_events, contributing)
         raw_score = round(sum(breakdown.values()), 1)
         level = self._confidence_level(raw_score)
         flag = self._location_flag(summary)
-        action = self._recommended_action(flag, level, len(cluster_devices))
+        attribution = self._entity_attribution(school_id_giga, summary)
+        hardware_match = bool(summary["ssid_name_match"]) and not support.empty and self._corroborated(
+            support, summary["school_name"]
+        )
+        action, holds = self._recommended_action(
+            flag, level, len(observed), len(keys), attribution["nearest_other_entity_distance_m"], hardware_match,
+        )
 
         split_m = float(summary["split_distance_m"])
         p_coherence = self._p_coherence(split_m)
@@ -451,6 +530,9 @@ class FacilityValidator:
             "location_confidence_score": raw_score,
             "location_confidence_level": level,
             "recommended_action": action,
+            "action_hold_reasons": holds,
+            "action_hold_reason": holds[0] if holds else None,
+            "g2_priority": "STANDIN_ONLY_SUPPORT" in holds and self._g2_priority(support),
             "govt_displacement_m": self._round_or_nan(summary["govt_displacement_m"], 1),
             "candidate_govt_displacement_m": summary["candidate_govt_displacement_m"],
             "empirical_latitude": self._round_or_nan(summary["empirical_centroid_lat"], 6),
@@ -479,9 +561,15 @@ class FacilityValidator:
             "hotspot_event_pct": summary["hotspot_event_pct"],
             # Track 3
             "ssid_name_match": bool(summary["ssid_name_match"]),
-            **self._entity_attribution(school_id_giga, summary),
+            "hardware_ssid_name_match": hardware_match,
+            **attribution,
             # Devices and evidence
-            "distinct_devices": len(facility_devices),
+            "distinct_devices": int(facility_rows["device_id"].nunique()),
+            "real_device_count": len(observed),
+            "evidence_device_count": len(keys),
+            "support_basis": basis,
+            "contributing_centroids": len(centroids),
+            "hardware_centroids": sum(d["device_id"] in observed for d in centroids),
             **{f"{key}_devices_count": value for key, value in counts.items()},
             "device_mobility_counts": counts,
             "total_scans": int(summary["total_valid_geo_records"]),
@@ -489,7 +577,7 @@ class FacilityValidator:
             "facility_device_days": int(summary["facility_device_days"]),
             "mean_accuracy_m": self._round_or_nan(summary["mean_accuracy_m"], 1),
             "score_breakdown": breakdown,
-            **cfg.provenance(),
+            **provenance,
         }
         self._evaluation_cache[school_id_giga] = result
         return result

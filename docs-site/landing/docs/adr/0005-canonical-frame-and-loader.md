@@ -14,6 +14,8 @@ Give `TelemetryLoader.load` exactly one source. Build `db` and `delta_store` fro
 
 The column contract is [ADR 0013](0013-canonical-frame-contract.md). Pin ownership is [ADR 0014](0014-pin-ownership.md).
 
+[ADR 0021](0021-evidence-identity-and-events.md) adds a separate evidence key at the loader boundary without aliasing the raw hardware ID.
+
 ## Evidence
 
 - `src/utils/data_loader.py`: `load`, `_read_source` (exactly one of frame, file, or query), `_checked_db_connection`, `_delta_store_or_default`, `canonicalize_telemetry_columns`.

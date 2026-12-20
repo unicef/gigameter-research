@@ -34,15 +34,30 @@ TABLE_COLUMNS = {
     "location_confidence_level": st.column_config.TextColumn("Confidence"),
     "location_confidence_score": score_column("Score"),
     "recommended_action": st.column_config.TextColumn("Action"),
+    "action_hold_reason": st.column_config.TextColumn("Primary hold"),
+    "action_hold_reasons": st.column_config.ListColumn("All holds", help="In priority order, primary first."),
+    "g2_priority": st.column_config.CheckboxColumn("G2 priority", help="Review priority, not correction eligibility."),
+    "support_basis": st.column_config.TextColumn("Support basis"),
+    "real_device_count": st.column_config.NumberColumn("Score cluster: observed hardware"),
+    "evidence_device_count": st.column_config.NumberColumn("Score cluster: evidence identities"),
     "govt_displacement_m": distance_column("Distance to pin"),
     "anchor_resolved_by": st.column_config.TextColumn("Anchor resolved by"),
     "hardware_health_score": score_column("Hardware score"),
     "hardware_anomaly_tags": st.column_config.TextColumn("Hardware tags"),
     "split_distance_m": distance_column("Cluster split"),
     "entity_attribution_flag": st.column_config.TextColumn("Attribution"),
+    "hardware_ssid_name_match": st.column_config.CheckboxColumn("Hardware-only SSID match"),
     "nearest_other_entity_distance_m": distance_column("Nearest other pin"),
-    "distinct_devices": st.column_config.NumberColumn("Devices"),
+    "distinct_devices": st.column_config.NumberColumn("Facility hardware devices"),
     "facility_device_days": st.column_config.NumberColumn("Device-days"),
+    "pin_offset_advisory": st.column_config.CheckboxColumn("Country pin advisory"),
+    "entity_pins_source": st.column_config.TextColumn("Pin source"),
+    "entity_pins_verified": st.column_config.CheckboxColumn("Verified snapshot"),
+    "country_iso3": st.column_config.TextColumn("Country"),
+    "effective_workdays": st.column_config.ListColumn("Workdays", help="Monday is 0."),
+    "methodology_version": st.column_config.TextColumn("Methodology"),
+    "config_hash": st.column_config.TextColumn("Config hash"),
+    "code_git_sha": st.column_config.TextColumn("Code revision"),
 }
 
 
@@ -61,6 +76,7 @@ def _table(label: str, value: str, rows: Iterable[Tuple[str, str]]) -> None:
     frame = pd.DataFrame(list(rows), columns=[label, value])
     st.dataframe(
         frame,
+        alt=f"National audit: {value.lower()} by {label.lower()}",
         hide_index=True,
         width="stretch",
         height=ROW_PX * (len(frame) + 1) + 3,
@@ -86,8 +102,12 @@ def render_tab_national_audit(validator: FacilityValidator) -> None:
         f"**Recommended actions** · research statistics on {total:,} facilities, [Track 1 rules]({DOCS['track1']})"
     )
     actions = [
-        ("Submit correction", "submit_correction", "MISMATCH, HIGH confidence, two or more devices."),
-        ("Field verify", "field_verify", "Mismatch or ambiguous cases below the submit bar."),
+        (
+            "Submit correction", "submit_correction",
+            f"HIGH-confidence mismatch with at least {validator.config.min_correction_real_devices} observed "
+            "hardware devices in the score cluster, verified pins and no holds.",
+        ),
+        ("Field verify", "field_verify", "Not auto-actionable. Abstention does not imply available field capacity."),
         ("Await data", "await_data", "Insufficient, unstable, or LOW confidence."),
         ("No action", "no_action", "Verified facilities."),
     ]
@@ -101,6 +121,13 @@ def render_tab_national_audit(validator: FacilityValidator) -> None:
             help=help_text,
             border=True,
         )
+
+    st.caption(
+        "Browser stand-ins count toward evidence, not hardware. HIGH confidence on stand-in or mixed support "
+        "has not been validated against inflation from multiple browsers on one device."
+    )
+    if validator.pin_offset_advisory:
+        st.warning("Country pin advisory: coherent shared discrepancy, cause undetermined. Pins were not shifted.")
 
     one, two, three = st.columns(3)
     with one.container(border=True, height="stretch"):
@@ -171,25 +198,29 @@ def render_tab_national_audit(validator: FacilityValidator) -> None:
         )
         st.caption(
             f"Other entity nearby: another facility's pin within {validator.config.other_entity_radius_m:g} m "
-            "of the anchor."
+            "of the anchor. An analytical SSID match can affect attribution, but only a hardware-backed "
+            "match can lift the nearby-pin hold."
         )
 
     left, right = st.columns([3, 2])
     with left.container(border=True):
         st.markdown("**Location triage**")
         st.caption("Anchor distance to the official pin against confidence. Facilities without a distance are not plotted.")
-        st.plotly_chart(validator.plot_location_triage(), width="stretch")
+        st.plotly_chart(validator.plot_location_triage(), alt="Facility confidence versus distance to the official pin")
     with right.container(border=True):
         st.markdown("**Flags by confidence tier**")
-        st.plotly_chart(validator.plot_flag_confidence_breakdown(), width="stretch")
+        st.plotly_chart(validator.plot_flag_confidence_breakdown(), alt="Confidence tiers within each location flag")
 
     left, right = st.columns(2)
     with left.container(border=True):
-        st.markdown(f"**Device mobility classes** · [rules]({DOCS['mobility']})")
-        st.plotly_chart(validator.mobility_analyzer.plot_national_mobility_distribution(), width="stretch")
+        st.markdown(f"**Mobility by evidence identity** · [rules]({DOCS['mobility']})")
+        st.plotly_chart(
+            validator.mobility_analyzer.plot_national_mobility_distribution(),
+            alt="Evidence identities grouped by mobility class",
+        )
     with right.container(border=True):
-        st.markdown("**Stationary hardware coverage**")
-        st.plotly_chart(validator.plot_stationary_facility_percentage(), width="stretch")
+        st.markdown("**Stationary evidence coverage**")
+        st.plotly_chart(validator.plot_stationary_facility_percentage(), alt="Facilities with stationary evidence")
 
     with st.container(border=True):
         st.markdown("**Facilities**")
@@ -218,6 +249,7 @@ def render_tab_national_audit(validator: FacilityValidator) -> None:
         st.caption(f"{len(table)} of {total} facilities. Select a row to open it in the facility inspector.")
         st.dataframe(
             table[[c for c in TABLE_COLUMNS if c in table.columns]],
+            alt="Select a facility to inspect its evidence, analytical flags and correction holds",
             column_config=TABLE_COLUMNS,
             hide_index=True,
             width="stretch",

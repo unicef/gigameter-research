@@ -20,8 +20,8 @@ import plotly.graph_objects as go
 
 from src.utils.data_loader import TelemetryLoader
 
+from . import fix_events
 from .config import DEFAULT_CONFIG, SpatialConfig
-from .fix_events import build_fix_event_table, mark_fix_events
 from .geo import NOISE_LABEL, dbscan_labels, haversine_m, weighted_centroid
 from .palette import ANCHOR_COLOR, GEOFENCE_COLOR, MOBILITY_COLORS
 
@@ -34,8 +34,9 @@ class MobilityAnalyzer:
     """
     Pillar 1 Mobility Engine for GigaMeter telemetry.
 
-    Each device is clustered on its own non-carried fix events. A cluster is
-    *supported* when it spans at least `min_cluster_device_days` days;
+    Each evidence identity is clustered on its own non-carried fix events.
+    Analysis and plots accept an `evidence_device_key` or a bare hardware ID.
+    A cluster is *supported* when it spans at least `min_cluster_device_days` days;
     unsupported clusters count as noise.
 
     * `STATIONARY`: one supported cluster and noise share within
@@ -81,7 +82,7 @@ class MobilityAnalyzer:
             file_path: `.csv` or `.parquet` ledger path.
             query_name: SQL template stem under `sql/`.
             query_params: Placeholder values for the SQL template.
-            country_iso3: Country code used to load Delta school pins.
+            country_iso3: Country code for workday flags and Delta school pins.
             schools_df: Official school metadata used when govt pins are absent.
             timestamp_col: UTC timestamp column used during local-time enrichment.
             db: Optional database client. Built from `.env` when a query needs one.
@@ -97,6 +98,7 @@ class MobilityAnalyzer:
             fix_event_rows: Output of `mark_fix_events` for the same
                 telemetry, to avoid recomputing it.
         """
+        config = config.for_country(country_iso3)
         if geofence_radius_m is not None:
             config = config.with_overrides(geofence_radius_m=float(geofence_radius_m))
         self.config = config
@@ -122,10 +124,17 @@ class MobilityAnalyzer:
         self._anchors = self._anchor_lookup(facility_summary)
 
         if fix_event_rows is None:
-            fix_event_rows = mark_fix_events(self.valid_geo_df, config)
+            fix_event_rows = fix_events.mark_fix_events(self.valid_geo_df, config)
         self.fix_event_rows = fix_event_rows
-        self.fix_events = build_fix_event_table(fix_event_rows, config, marked=True)
+        if fix_events._EVENT_FIXES:
+            unidentified = fix_event_rows["evidence_device_key"].str.startswith("nullrow:")
+            if unidentified.any():
+                fix_event_rows = fix_event_rows[~unidentified]
+        self.fix_events = fix_events.build_fix_event_table(fix_event_rows, config, marked=True)
 
+        # Keep the event order and avoid rescanning the country for each identity.
+        self._event_indices = self.fix_events.groupby("evidence_device_key", sort=False).indices
+        self._row_indices = self.fix_event_rows.groupby("evidence_device_key", sort=False).indices
         self._cache: Dict[Tuple[str, float, int], Dict[str, Any]] = {}
 
     def set_geofence_radius(self, radius_m: float) -> None:
@@ -187,12 +196,14 @@ class MobilityAnalyzer:
         Cluster and classify one device from its non-carried fix events.
 
         Args:
-            device_id: Device to analyse.
+            device_id: Evidence key to analyse. A bare hardware ID is also
+                accepted for legacy callers; an exact key takes precedence.
             cluster_eps_m: Overrides `config.device_eps_m`.
             min_samples: Overrides `config.device_min_samples` (in fix events).
 
         Returns:
-            A dictionary with the mobility class, cluster and evidence
+            A dictionary with `evidence_device_key`, nullable observed hardware
+            `device_id`, the mobility class, cluster and evidence
             counts, the dominant cluster centroid, geofence audit metrics, the
             reference point used for the audit, provenance stamps, and
             `processed_df` (one row per fix event with `cluster_id`,
@@ -202,14 +213,17 @@ class MobilityAnalyzer:
         """
         eps_m = float(cluster_eps_m if cluster_eps_m is not None else self.config.device_eps_m)
         samples = int(min_samples if min_samples is not None else self.config.device_min_samples)
-        key = (device_id, eps_m, samples)
+        evidence_key = device_id if device_id in self._row_indices else f"hardware:{device_id}"
+        key = (evidence_key, eps_m, samples)
         if key in self._cache:
             return self._cache[key]
 
-        events = self.fix_events[self.fix_events["device_id"] == device_id].copy()
-        if events.empty:
+        if evidence_key not in self._event_indices:
             return {"error": f"No valid geographic scans found for device_id: {device_id}"}
-        events = events.sort_values("first_seen_utc").reset_index(drop=True)
+        events = self.fix_events.iloc[self._event_indices[evidence_key]]
+        # Keep the event builder's tie-breaks except when replaying E7's original sort.
+        order = "stable" if fix_events._EVENT_FIXES else "quicksort"
+        events = events.sort_values("first_seen_utc", kind=order).reset_index(drop=True)
         events["local_date"] = self._event_dates(events)
 
         events["cluster_id"] = dbscan_labels(
@@ -271,9 +285,11 @@ class MobilityAnalyzer:
         events["is_within_geofence"] = events["displacement_m"] <= self.geofence_radius_m
         compliant = int(events["is_within_geofence"].sum())
 
-        device_rows = self.fix_event_rows[self.fix_event_rows["device_id"] == device_id]
+        device_rows = self.fix_event_rows.iloc[self._row_indices[evidence_key]]
+        hardware = device_rows["device_id"].dropna()
         result = {
-            "device_id": device_id,
+            "evidence_device_key": evidence_key,
+            "device_id": hardware.iloc[0] if not hardware.empty else None,
             "school_id_giga": school_id,
             "school_name": school_name,
             "mobility_class": mobility_class,
@@ -361,14 +377,16 @@ class MobilityAnalyzer:
     # Tables
     # ------------------------------------------------------------------
     def generate_facility_mobility_report(self) -> pd.DataFrame:
-        """One row per device: class, evidence, clusters, and geofence audit."""
+        """One row per evidence key, including nullable observed hardware ID."""
         results = []
-        for device_id in self.fix_events["device_id"].unique():
-            metrics = self.analyze_device_mobility(device_id)
+        for evidence_key in self._event_indices:
+            metrics = self.analyze_device_mobility(evidence_key)
             if "error" not in metrics:
                 results.append({k: v for k, v in metrics.items() if k != "processed_df"})
         if not results:
-            return pd.DataFrame()
+            return pd.DataFrame(
+                columns=["evidence_device_key", "device_id", "school_id_giga", "mobility_class"]
+            )
         return (
             pd.DataFrame(results)
             .sort_values(by="compliance_rate_pct", ascending=True)
@@ -384,15 +402,15 @@ class MobilityAnalyzer:
             Empty when no device has valid fix events.
         """
         frames = []
-        for device_id in self.fix_events["device_id"].unique():
-            metrics = self.analyze_device_mobility(device_id)
+        for evidence_key in self._event_indices:
+            metrics = self.analyze_device_mobility(evidence_key)
             if "error" in metrics:
                 continue
             frame = metrics["processed_df"].copy()
             frame["mobility_class"] = metrics["mobility_class"]
             frames.append(frame)
         if not frames:
-            return pd.DataFrame()
+            return self.fix_events.iloc[:0].assign(mobility_class=pd.Series(dtype="string"))
         return pd.concat(frames, ignore_index=True)
 
     # ------------------------------------------------------------------
@@ -433,7 +451,15 @@ class MobilityAnalyzer:
         df_dev["cluster_label"] = df_dev.apply(self._cluster_label, axis=1)
         df_dev["marker_size"] = self._marker_size(df_dev)
 
-        hover = [c for c in ("device_id", "displacement_m", "detected_location_accuracy",
+        has_reference = analysis["reference_source"] is not None
+        if has_reference:
+            center_lat = df_dev["facility_centroid_lat"].iloc[0]
+            center_lon = df_dev["facility_centroid_lon"].iloc[0]
+        else:
+            center_lat = df_dev["detected_latitude"].median()
+            center_lon = df_dev["detected_longitude"].median()
+
+        hover = [c for c in ("evidence_device_key", "displacement_m", "detected_location_accuracy",
                              "detected_wifi_ssid", "row_count", "is_operational_hours")
                  if c in df_dev.columns]
         fig = px.scatter_map(
@@ -444,16 +470,17 @@ class MobilityAnalyzer:
             size="marker_size",
             size_max=15,
             hover_data=hover,
+            center=dict(lat=center_lat, lon=center_lon),
             zoom=13,
             height=600,
             map_style="open-street-map",
         )
-        if analysis["reference_source"] is not None:
+        if has_reference:
             label = self._reference_label(analysis)
             fig.add_trace(
                 go.Scattermap(
-                    lat=[df_dev["facility_centroid_lat"].iloc[0]],
-                    lon=[df_dev["facility_centroid_lon"].iloc[0]],
+                    lat=[center_lat],
+                    lon=[center_lon],
                     mode="markers+text",
                     marker=dict(size=18, color=ANCHOR_COLOR),
                     text=[label],

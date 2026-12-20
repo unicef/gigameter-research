@@ -38,12 +38,6 @@ def load_ledger(path: str, build_id: str) -> pd.DataFrame:
     return TelemetryLoader().load(file_path=path)
 
 
-@st.cache_data(show_spinner=False, max_entries=4)
-def load_pins(path: str, build_id: str) -> pd.DataFrame:
-    """The build's pins snapshot, every school in the country, for Track 3."""
-    return pd.read_parquet(path)
-
-
 @st.cache_data(show_spinner="Reading the build...", max_entries=64)
 def load_facets(path: str, build_id: str) -> BuildFacets:
     """Row counts by local date and app version, and the build's totals."""
@@ -76,8 +70,10 @@ def build_audit(build: Build, slice_key: SliceKey, overrides: Overrides) -> Dict
     ledger = apply_slice(load_ledger(str(build.ledger_path), build.build_id), slice_key)
     config = DEFAULT_CONFIG.with_overrides(**dict(overrides))
     validator = FacilityValidator(
-        telemetry_df=ledger, config=config, entity_pins=load_pins(str(build.pins_path), build.build_id)
+        telemetry_df=ledger, config=config, country_iso3=build.iso3, entity_pins=build
     )
+    if not validator.entity_pins_verified:
+        raise ValueError("The build has no verified pin snapshot.")
     validator.run_national_facility_audit()
     return {
         "validator": validator,

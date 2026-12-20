@@ -1,17 +1,26 @@
 # Configuration
 
-`SpatialConfig` holds every numeric setting of the methodology: distances, day counts, score weights and thresholds. It is frozen, so a run cannot change its settings halfway. `DEFAULT_CONFIG` is the published v0.3 configuration; the value and reason for each setting are on the [Parameters](../blueprint/parameters.md) page.
+`SpatialConfig` is immutable for the duration of a run. The [Parameters](../blueprint/parameters.md) page lists the v0.4 candidate defaults, their status and the evidence behind them. Inspect `DEFAULT_CONFIG` in the version you import; a frozen Python object is not a release freeze.
 
 ```python
 from src.spatial_intelligence.config import DEFAULT_CONFIG
 
-custom = DEFAULT_CONFIG.with_overrides(device_eps_m=200.0, workdays=(0, 1, 2, 3, 4, 5))
-custom.provenance()   # {"methodology_version": "0.3", "config_hash": "..."}
+custom = DEFAULT_CONFIG.with_overrides(device_eps_m=200.0)
+custom.provenance()
 ```
 
 `with_overrides` returns a new config and checks it: contradictory settings, such as `verified_max_m` not below `mismatch_min_m`, raise `ValueError`.
 
-Every output row is stamped with `methodology_version` and `config_hash`. Two rows with the same hash were produced with identical settings.
+## Candidate provenance
+
+The v0.4 audit stamps `methodology_version = "0.4"`, `config_hash` and `code_git_sha` separately. The hash covers the canonical immutable settings, including:
+
+* `workdays_by_country`: provisional, empirically derived operational workdays for UZB (Monday–Saturday); use `workdays` (Monday–Friday) elsewhere. Record `country_iso3` and `effective_workdays` on the row. The same table hash can yield different workdays by country.
+* `pin_offset_hold_countries`: BWA, KEN and LKA. This advisory table is not recomputed per build.
+* `min_correction_real_devices = 2`: distinct observed hardware IDs in the score cluster. `g2_min_shared_days = 2` affects review priority only.
+* `bssid_full_days = 3`: the provisional full-credit requirement for a non-hotspot BSSID.
+
+The hash does not verify input snapshots or identify the code revision. See [ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/) for replay provenance.
 
 ## Strategy Names
 
@@ -32,7 +41,7 @@ The default runs the first two and reports whether they agree ([Blueprint Sectio
 
 ## SpatialConfig
 
-Fields are listed in the same groups as on the [Parameters](../blueprint/parameters.md) page: evidence and time window, hotspot and BSSID mobility, device mobility, facility anchor, raw score, and Tracks 1 to 3.
+The generated reference below reflects the checked-out source.
 
 ::: src.spatial_intelligence.config.SpatialConfig
     options:

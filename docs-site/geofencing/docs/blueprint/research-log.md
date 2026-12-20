@@ -1,12 +1,81 @@
 # Research Log
 
-This page records how the spatial methodology changed between versions and why. The methodology pages ([Blueprint](technical_blueprint.md), the three pillar pages, and [Parameters](parameters.md)) always describe the current version on their own; this log is the place for history.
+This page distinguishes proposed changes from frozen results. See the [Blueprint](technical_blueprint.md) for the method and [Parameters](parameters.md) for its settings. Replay measures operational proxies such as coverage and stability. It cannot establish where a facility is physically located.
 
-Concrete facilities that motivated a change are described, anonymised, in [Worked Examples](../spatial/examples.md).
+## v0.4 — Proposed candidate C4
+
+**20 December 2026.** C4 extends evidence coverage to rows without `device_id` and adds holds on automatic corrections. A browser can contribute to an anchor or score but cannot establish a second hardware device. The candidate has not passed a release freeze.
+
+### E7 reference evidence
+
+These are **in-memory reference results**, not results from the proposed implementation. E7 used build `20261214T161056Z-775def5` (33 countries, 914,206 rows) and compared C4's hardware-gated action (`action_hardware`) with frozen v0.3 (C0, baseline config hash `c4e92f6e477e`). The proposed holds below are a projection from those candidates.
+
+*   **Tier 1 stability and coverage.** Across ALB, FJI, HND, KAZ, LKA, MNG, UZB and ZAF, conditional early/late stability was **92.76% for C4 vs 92.80% for C0**, each on its own eligible population. Fixed-population stable-decision yield was **51.36% vs 50.24%**, a difference of **+1.12 pp [+0.07, +2.12]**. The denominator includes all 4,743 facilities. Only matching flags and actions in both windows count as stable, excluding `INSUFFICIENT_DATA` or `AWAIT_DATA` in either window. The interval's lower bound is near zero. More facilities received stable decisions; conditional stability did not improve.
+*   **Corrections and abstentions (S3).** Across all 33 countries, 54 candidates passed the hardware rule. Of these, 15 had only a nearby entity, six only the LKA advisory, and six both. Holding these 27 distinct cases leaves **27 `SUBMIT_CORRECTION`** recommendations and 1,918 `FIELD_VERIFY` cases. `FIELD_VERIFY` means **not auto-actionable**: it is an abstention, not a promise of field capacity.
+*   **Hardware-only check (S1).** No failures among the 54 candidates under the original check. Two precision components changed, by −0.2 and +0.1. Their median was −0.05, not a per-facility delta or a maximum: `_raw_score()` rounds each component to tenths. All 54 already had at least two observed devices, so this check says nothing about browser inflation in the wider `HIGH` population.
+*   **Confidence.** The reference change of +1,581 `HIGH` facilities is net, not gross promotions. The candidate replay must separate gains and losses, count contributing dominant centroids and the subset backed by hardware, and report multi-identity consensus without two hardware contributors.
+
+### Evidence and event boundaries (D1, D4, D9 S4)
+
+[ADR 0021](/gigameter-research/adr/0021-evidence-identity-and-events/) keeps `device_id` nullable and unchanged. A typed `evidence_device_key` uses hardware first, then a browser if available. An absent browser column is allowed. With neither identity, `nullrow:` isolates observations without adding device-days. Within one facility and window, attach a browser to hardware only if the mapping is unique (observed collision rate 0.34%). Recovery never supplies another observed device. A school change starts a new event, not a new run: carried-fix detection continues across schools. Break timestamp ties by stable observation content and preserve observed and recovered contributions separately within mixed events.
+
+**E1 criterion B(iii): FAIL.** In UZB, newly detected carried fixes leading to `INSUFFICIENT_DATA` explained 8 of 12 lost flag matches, below the required 80%. The D1 override rests on a **post-hoc spot check of four facilities** with anchor changes. Do not rescore E1. For v0.5, preregister a broader criterion per eligible country: at least 80% of lost matches must follow that original pathway or an anchor change reproducible by toggling stand-in evidence alone at fixed cuts and pins. Count overlapping explanations once, retain unexplained losses and treat an empty denominator as unevaluable. Defer the hotspot-share anchor-selection finding.
+
+G1 found 1.42% false multi-device classifications. Two browsers on one device can double consensus from 12.5 to 25 and duplicate device-days. `HIGH` on `standin` or `mixed` support **has not been validated against multi-browser inflation**. Report `support_basis` (`device_id`, `standin`, `mixed`, `none`) with score-cluster `real_device_count` and `evidence_device_count`. Facility `distinct_devices` remains hardware-only.
+
+### Correction safeguards (D2, D3, D5, D8, D9 S3)
+
+[ADR 0020](/gigameter-research/adr/0020-correction-eligibility/) evaluates every applicable hold for a `HIGH` `GOVT_PIN_MISMATCH` in `FacilityValidator._recommended_action`. The first ordered `action_hold_reasons` entry is `action_hold_reason`. Holds affect the action only, never analytical flags, scores or tiers.
+
+1. `PINS_INCOMPLETE`: `entity_pins_source` is not verification. Require the exact, nonempty snapshot with country, build ID, SHA-256 of the loaded bytes and row count checked against the manifest. An arbitrary frame cannot set `entity_pins_verified`; replay cannot substitute live Delta.
+2. `COUNTRY_PIN_OFFSET`: E2 detected a **coherent shared discrepancy (cause undetermined)** in BWA, KEN and LKA. Set `pin_offset_advisory` on every row there from the frozen table; never shift pins. Elsewhere report “not detected”. LKA flags are sensitive to the shared discrepancy: about 212 m exceeds `verified_max_m` (200 m), and a +50 m sensitivity check flipped 34.63% of rows. E2 criterion B remains falsified; the advisory is a conservative hold, not a diagnosis.
+3. `OTHER_ENTITY_NEARBY`: only actual hardware observations can support the matching-SSID exemption. A browser-only match may yield analytical Track 3 `CONSISTENT` even with another pin 11.1 m away; it cannot lift the correction hold.
+4. `STANDIN_ONLY_SUPPORT` (D2): a mismatch qualifies by evidence identities but not by hardware, including mixed cases dependent on stand-ins. E7 counted 47. Separately, `g2_priority` marks two stand-ins sharing at least two facility-local dates in the score cluster. Priority never lifts a hold.
+5. `HARDWARE_GATE` (D3): fewer than two distinct hardware IDs actually observed in the score cluster. The earlier gate-bound cohort (232 UZB and 71 LKA) stays at `FIELD_VERIFY`. Recompute the D2/D3 intersection from both predicates, not the primary reason. Do not add the cohorts or assume an in-app trial.
+
+**D8 (provisional):** Defer `WRONG_FACILITY_DEPLOYMENT` to v0.5 or later. Proximity warrants review; it does not establish a wrong deployment.
+
+### Calendar and calibration (D6, D7, D9 S2)
+
+*   **D6 (provisional):** UZB Mon–Sat are empirically derived operational workdays, not a term calendar. Retain Mon–Fri elsewhere. Parse the ledger's `created_timestamp` as UTC and convert it to facility-local time. C10 (`ndt_start_time` coalescing) is excluded; [ADR 0015](/gigameter-research/adr/0015-test-timestamp-offline-synced-rows/) remains Proposed. Defer E4 stage 2 and E5 to v0.5 or later.
+*   **D7:** Keep all 14 [swept defaults](parameters.md#sweep-dispositions-d7). Eight are not identifiable from the Track 1 endpoint, two were unexercised, and `other_entity_radius_m`, `device_min_samples` and `min_cluster_device_days` retain `calibrate`. Keep `operational_hours` in use at 08:00–19:59 local (E3 `keep_base`). The 50/70 cut-offs also need calibration. E3 used a one-day BSSID rule, not C4. Late-versus-full agreement uses overlapping samples, not independent temporal validation.
+*   **D9 S2 (provisional):** Keep `bssid_full_days = 3`, the frozen v0.3 default. Defer the two-day alternative to v0.5.
+
+### Audit and freeze requirements (D10–D11)
+
+[ADR 0022](/gigameter-research/adr/0022-provenance-and-freeze-gate/) pairs `methodology_version = "0.4"` with `code_git_sha` and `config_hash`. Hash immutable `workdays_by_country`, `pin_offset_hold_countries`, `min_correction_real_devices` and `g2_min_shared_days` with the other settings. Record `country_iso3` and `effective_workdays` on the audit.
+
+Run 33 full slices plus early and late for each of eight Tier 1 countries. Keep E0's UTC cut at 60% of non-carried events, with ties early. Start each window cold: no shared mappings, carried state, mobility or anchors. Require four sequential checks:
+
+1. Reproduce frozen E7 C0 and C4.
+2. Require exact analytical equivalence after the identity refactor alone.
+3. Explain every change from event fixes and local identity recovery, separately and together.
+4. Verify each overlapping hold and unchanged analytical outputs. Rebuild every pre-hold candidate using hardware only. Report lost corroboration or eligibility for already held cases as expected holds. Any unheld correction failing the rebuild fails this check.
+
+Recompute conditional stability, paired-intersection stability and fixed-population yield on final actions. Run ordinary replay against v0.3.2 separately. Record build, input and output digests, settings, source and tree state, environment, protocol and reference hashes in the run manifest. An uncommitted run is a rehearsal; freeze certification requires a clean-tree rerun.
+
+### C4 implementation rehearsal — 20 December 2026
+
+The four stages passed on the pinned build above with config hash `8c3ac3bfb569`. This was an **uncommitted rehearsal**, not a freeze. All 5,344 full-window audit rows agreed with the candidate in the separate v0.3.2 replay on flags, scores, tiers, attribution, actions and primary holds.
+
+*   **Reference and identity:** All 49 slices reproduced the reference; the identity-only comparison found zero analytical differences.
+*   **Event fixes:** Splitting a cross-school event in Kenya changed one trajectory from `STATIONARY` to `HIGH_MOBILITY`, three facility scores and two tiers (medium to low), but no flags or actions. There were no additional changes from timestamp ties or missing-identity exclusion.
+*   **Coalescing:** In full windows, 753 measurements changed evidence key, 47 changed carried status and 44 facilities changed audit fields. Fourteen scores changed. One South African trajectory became `COMMUTER` rather than `STATIONARY`, taking one facility from `HIGH` to `MEDIUM`. Full-window flags and actions did not change. In early/late slices, seven/eleven scores changed. One late LKA mismatch became `INSUFFICIENT_DATA`, moving from `FIELD_VERIFY` to `AWAIT_DATA`. Combining the fixes produced no additional interaction or unexplained changes.
+*   **Holds:** No analytical fields changed. The 15 proximity-only, six country-only and six joint holds left 27 corrections and 1,918 abstentions. Of 54 full, 43 early and 37 late pre-hold candidates, none had an adverse hardware-only rebuild: zero expected adverse holds and zero failed unheld corrections. These counts are window observations, not distinct facilities across windows.
+*   **Support:** Full-window `HIGH` rose from 2,941 to 4,521: 1,581 promotions and one loss, net +1,580. Of 6,180 contributing dominant centroids, 3,949 were hardware-backed. Among `HIGH` facilities the counts were 5,637 and 3,530. Multi-identity consensus lacked two hardware-backed contributors at 378 facilities, including 376 `HIGH`.
+*   **Queues:** All 44 final D2 cases were among 647 D3 cases across 33 countries; 25 met G2 priority. Coalescing left one observed identity in each of three former D2 cases (ALB, BIH, UZB); all remained held. All original 232 UZB and 71 LKA cases remained at `FIELD_VERIFY`. Final D3 counts were 234 UZB and 71 LKA, with 36 and four D2 overlaps respectively.
+
+Final-action stability, C4 vs C0, with paired 95% bootstrap intervals for the difference:
+
+*   Conditional: 2,442/2,625 (93.03%) vs 2,383/2,568 (92.80%); +0.23 pp [−0.29, +0.63].
+*   Common intersection: 2,369/2,549 (92.94%) vs 2,367/2,549 (92.86%); +0.08 pp [−0.38, +0.46].
+*   Fixed-population stable-decision yield: 2,442/4,743 (51.49%) vs 2,383/4,743 (50.24%); +1.24 pp [+0.22, +2.14].
+
+The event and coalescing changes left 2,436 stable decisions. The holds added six stable decisions because the same abstention in both windows counts as agreement. The conditional and intersection intervals include zero. These are agreement and coverage measures, not independent validation of the recommendations.
 
 ## v0.3
 
-**Status:** frozen after replay validation (see [Validation](#validation)).
+**Historical, frozen.** The [validation results](#validation) and [Worked Examples](../spatial/examples.md) below describe v0.2/v0.3 rules and inputs, before v0.4 evidence identities and holds. Do not use their action counts as C4 results.
 
 ### Findings That Motivated v0.3
 
@@ -123,8 +192,8 @@ The 33 devices v0.2 called `STATIONARY` had too little data to be called anythin
 
 ### Findings Recorded for Later Versions
 
-*   **Country-wide pin offset.** In one country, 410 of 805 facilities are `CAMPUS_DISPERSION`. The anchors sit a median of about 226 m from their pins, mostly in the same direction: the median facility pin is about 211 m west and 29 m south of its anchor. Removing that shared shift leaves a median residual of 64 m. The other three countries show no shared shift, with medians under 5 m. This points to a registry-wide error such as a datum or projection problem, not to dispersed campuses. v0.3 reports it facility by facility (Blueprint Section 9); a registry-level check is a candidate for a later version.
-*   **Missing device identifiers.** In one country about three quarters of rows have no `device_id`, from older app versions. These rows still support facility clusters but cannot be classified by device, so `distinct_devices` can be 0 for a supported facility.
+*   **Shared discrepancy.** In one country, 410 of 805 facilities were `CAMPUS_DISPERSION`. Anchors sat a median of about 226 m from their pins, mostly in the same direction: the median facility pin was about 211 m west and 29 m south of its anchor. A diagnostic subtraction left a median residual of 64 m. A shared discrepancy was not detected in the other three countries (medians under 5 m). The cause was undetermined. v0.3 reported each facility separately.
+*   **Missing device identifiers.** In one country about three quarters of rows had no `device_id`. Under v0.3 these rows still supported facility clusters but could not be classified by device, so `distinct_devices` could be 0 for a supported facility.
 
 ## v0.2
 
