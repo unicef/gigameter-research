@@ -16,7 +16,8 @@ st = pytest.importorskip("streamlit")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-from tabs.common import FACILITY_KEY, TAB_AUDIT, TAB_DEVICE, TAB_FACILITY, TAB_KEY  # noqa: E402
+from tabs.common import DEVICE_KEY, DEVICE_SCHOOL_KEY, FACILITY_KEY, TAB_AUDIT, TAB_DEVICE, TAB_FACILITY, TAB_KEY  # noqa: E402
+from tabs.tab_03_facility_truth import DEVICE_IDS_KEY  # noqa: E402
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
 AUDIT_PAGE = "views/country_audit.py"
@@ -46,6 +47,7 @@ def _source_rows(examples: pd.DataFrame, countries: Sequence[str], versions: Dic
                     example.created_timestamp.removesuffix("Z"),
                     school_name=example.school_name,
                     device_id=example.device_id,
+                    browser_id=getattr(example, "browser_id", None),
                     detected_latitude=example.detected_latitude,
                     detected_longitude=example.detected_longitude,
                     detected_location_accuracy=example.detected_location_accuracy,
@@ -85,9 +87,11 @@ def _write_build(
     countries: Sequence[str] = (COUNTRY,),
     unpinned: Iterable[str] = (),
     versions: Dict[str, str] | None = None,
+    examples: pd.DataFrame | None = None,
 ) -> None:
     """Write a build and LATEST per country under `root` through the ledger build itself."""
-    examples = _examples()
+    if examples is None:
+        examples = _examples()
     rows = _source_rows(examples, countries, versions or {})
     coverage = _coverage(rows)
     pins = _pins(examples, unpinned)
@@ -217,6 +221,14 @@ def _render_every_tab(at: AppTest) -> None:
         assert label in panel_rows, label
     assert len(panel_rows) == 21
     assert "HIGH confidence" not in panel_rows
+    facilities = at.dataframe[-1].value
+    assert set(facilities["country_iso3"]) == {COUNTRY}
+    assert facilities["entity_pins_verified"].all()
+    assert {
+        "real_device_count", "evidence_device_count", "support_basis", "action_hold_reason",
+        "action_hold_reasons", "g2_priority", "pin_offset_advisory", "effective_workdays",
+    } <= set(facilities)
+    assert "evidence_device_key" not in facilities
 
     at.session_state[FACILITY_KEY] = "SCH_C"
     at.session_state[TAB_KEY] = TAB_FACILITY
@@ -397,6 +409,43 @@ def test_opening_a_country_shows_the_build_and_waits_for_run(tmp_path, monkeypat
 
 def test_every_tab_renders_after_run_without_a_delta_client(audit, delta_calls):
     _render_every_tab(audit)
+    assert delta_calls == []
+
+
+def _browser_examples() -> pd.DataFrame:
+    return pd.concat([
+        example_a().assign(device_id=None, browser_id=f"synthetic-browser-{i}") for i in range(2)
+    ] + [example_b()], ignore_index=True)
+
+
+def test_browser_only_rows_are_individually_navigable(tmp_path, monkeypatch, delta_calls):
+    from tabs import tab_03_facility_truth as inspector
+
+    _write_build(tmp_path, examples=_browser_examples())
+    at = _run(_open_audit(_start(tmp_path, monkeypatch)))
+    at.session_state[TAB_KEY] = TAB_FACILITY
+    at.session_state[FACILITY_KEY] = "SCH_A"
+    at.run()
+    _assert_clean(at)
+    keys = at.session_state[DEVICE_IDS_KEY]
+    assert set(keys) == {f"browser:synthetic-browser-{i}" for i in range(2)}
+    # AppTest cannot click a grid row. Run the callback with a simulated second-row click.
+    with monkeypatch.context() as patch:
+        patch.setattr(st, "session_state", at.session_state)
+        patch.setattr(inspector, "selected_row", lambda key: 1)
+        inspector._open_selected_device("SCH_A")
+    assert at.session_state[TAB_KEY] == TAB_DEVICE
+    assert at.session_state[DEVICE_SCHOOL_KEY] == "SCH_A"
+    at.run()
+    _assert_clean(at)
+    picker = at.selectbox(key=DEVICE_KEY)
+    assert picker.value == keys[1]
+    assert picker.label and len(set(picker.options)) == 2
+    assert all("browser" in label.lower() and "synthetic-browser-" not in label for label in picker.options)
+    assert not any(key in _main_markdown(at) for key in keys)
+    assert "Evidence days" in _metric_labels(at)
+    assert len(at.get("plotly_chart")) == 4
+    assert all(chart.proto.alt for chart in at.get("plotly_chart"))
     assert delta_calls == []
 
 

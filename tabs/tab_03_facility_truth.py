@@ -23,9 +23,11 @@ from tabs.common import (
     TAG_LABELS,
     badge,
     distance_column,
+    evidence_labels,
     facility_label,
     fit_facility_map,
     fmt_m,
+    mobility_identities,
     open_device,
     pct_column,
     plural,
@@ -46,7 +48,7 @@ FLAG_NOTES = {
     ),
     "UNSTABLE_MOBILE_ONLY": ("warning", "No cluster has enough device-days, so the anchor is not supported."),
     "NO_GOVT_PIN_AVAILABLE": ("info", "The facility has no official pin to compare against."),
-    "INSUFFICIENT_DATA": ("info", "Fewer than {min_days} device-days of weekday operational-hours evidence."),
+    "INSUFFICIENT_DATA": ("info", "Fewer than {min_days} device-days of workday operational-hours evidence."),
 }
 TAG_NOTES = {
     "BSSID_SPATIAL_SPLIT": "Supported clusters are {split} apart.",
@@ -62,7 +64,7 @@ CLUSTER_COLUMNS = {
     "is_supported": st.column_config.CheckboxColumn("Supported"),
     "dist_to_govt_m": distance_column("Distance to pin"),
     "device_days": st.column_config.NumberColumn("Device-days"),
-    "devices": st.column_config.NumberColumn("Devices"),
+    "devices": st.column_config.NumberColumn("Evidence identities"),
     "events": st.column_config.NumberColumn("Fix events"),
     "first_date": st.column_config.TextColumn("First date"),
     "last_date": st.column_config.TextColumn("Last date"),
@@ -73,7 +75,7 @@ CLUSTER_COLUMNS = {
     "mean_accuracy_m": distance_column("Mean accuracy"),
 }
 DEVICE_COLUMNS = {
-    "device_id": st.column_config.TextColumn("Device"),
+    "identity": st.column_config.TextColumn("Evidence identity"),
     "mobility_class": st.column_config.TextColumn("Class"),
     "evidence_device_days": st.column_config.NumberColumn("Evidence days"),
     "total_fix_events": st.column_config.NumberColumn("Fix events"),
@@ -88,7 +90,7 @@ BSSID_COLUMNS = {
     "carried_observations": st.column_config.NumberColumn("Carried rows"),
     "total_observations": st.column_config.NumberColumn("Rows"),
     "days_active": st.column_config.NumberColumn("Days"),
-    "distinct_devices": st.column_config.NumberColumn("Devices"),
+    "distinct_devices": st.column_config.NumberColumn("Hardware devices"),
     "pct_operational_hours": pct_column("Operational hours"),
     "avg_accuracy_radius_m": distance_column("Mean accuracy"),
     "is_mobile_hotspot": st.column_config.CheckboxColumn("Hotspot"),
@@ -114,6 +116,12 @@ def _notes(res: dict, validator: FacilityValidator) -> None:
         min_days=cfg.min_support_device_days,
     )
     getattr(st, kind)(message, icon=":material/location_on:")
+    if res["pin_offset_advisory"]:
+        st.warning("Country pin advisory: coherent shared discrepancy, cause undetermined. Pins were not shifted.")
+    if res["action_hold_reasons"]:
+        st.warning("Correction holds, primary first: " + ", ".join(res["action_hold_reasons"]))
+    if res["g2_priority"]:
+        st.info("G2 priority for review. This does not lift any correction hold.")
     for tag in res["hardware_anomaly_tags"]:
         st.warning(
             f"**{TAG_LABELS.get(tag, tag)}.** "
@@ -160,7 +168,9 @@ def _track_cards(res: dict, pin_count: int) -> None:
         st.metric("Nearest other pin", fmt_m(res["nearest_other_entity_distance_m"]))
         st.caption(
             f":gray-badge[Pin layer: {res['entity_pins_source'].replace('_', ' ')}] {plural(pin_count, 'pin')} searched"
+            f" · snapshot {'verified' if res['entity_pins_verified'] else 'unverified'}"
         )
+        st.caption(f"Hardware-only SSID match: {'yes' if res['hardware_ssid_name_match'] else 'no'}")
 
 
 def _strategy_panel(res: dict, clusters: pd.DataFrame) -> None:
@@ -182,6 +192,7 @@ def _strategy_panel(res: dict, clusters: pd.DataFrame) -> None:
     if rows:
         st.dataframe(
             pd.DataFrame(rows),
+            alt="Candidate cluster, distance and support for each anchor strategy",
             hide_index=True,
             width="stretch",
             column_config={
@@ -198,7 +209,7 @@ def _strategy_panel(res: dict, clusters: pd.DataFrame) -> None:
     st.markdown(
         f"Resolved by: `{res['anchor_resolved_by']}`  \n"
         f"Agreement: {'yes' if res['strategy_agreement'] else 'no'} · anchor support "
-        f"{plural(res['anchor_support_device_days'], 'device-day')} from {plural(res['anchor_support_devices'], 'device')}"
+        f"{plural(res['anchor_support_device_days'], 'device-day')} · evidence identities: {res['anchor_support_devices']}"
     )
     if res["strategy_fallback_reason"]:
         st.caption(f"Fallbacks: {res['strategy_fallback_reason']}")
@@ -229,8 +240,12 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
 
     st.subheader(res["school_name"], anchor=False)
     st.caption(
-        f"`{school_id}` · {plural(res['distinct_devices'], 'device')} · {plural(res['total_fix_events'], 'fix event')} · "
+        f"`{school_id}` · {plural(res['distinct_devices'], 'hardware device')} · {plural(res['total_fix_events'], 'fix event')} · "
         f"{plural(res['facility_device_days'], 'device-day')} in the anchor window · config `{res['config_hash']}`"
+    )
+    st.caption(
+        f"Score cluster: {plural(res['real_device_count'], 'observed hardware device')} · "
+        f"evidence identities: {res['evidence_device_count']} · support basis: `{res['support_basis']}`"
     )
     _notes(res, validator)
     _track_cards(res, len(validator.entity_pins))
@@ -241,27 +256,29 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
         st.markdown(f"**Map** · fix events by [observation cluster]({DOCS['clusters']})")
         st.plotly_chart(
             fit_facility_map(validator.plot_facility_map(school_id, geofence_radius_m=geofence_radius_m)),
+            alt="Facility observation clusters relative to the official pin and anchor",
             width="stretch",
         )
     with right.container(border=True, height="stretch"):
         score_label = f"cluster {res['score_cluster_id']}" if res["score_cluster_id"] is not None else "no cluster"
         st.markdown(f"**Raw score breakdown** · {score_label} · [S_raw]({DOCS['raw_score']})")
-        st.plotly_chart(validator.plot_score_breakdown(school_id), width="stretch")
+        st.plotly_chart(validator.plot_score_breakdown(school_id), alt="Contributions to the facility confidence score")
 
     with st.container(border=True):
         _strategy_panel(res, clusters)
 
     with st.container(border=True):
         st.markdown("**Evidence over time** · fix events per day and cluster")
-        st.plotly_chart(validator.plot_facility_evidence_timeline(school_id), width="stretch")
+        st.plotly_chart(validator.plot_facility_evidence_timeline(school_id), alt="Daily fix events in each facility cluster")
 
     with st.container(border=True):
-        st.markdown("**Observation clusters** · weekday operational-hours fix events")
+        st.markdown("**Observation clusters** · workday operational-hours fix events")
         if clusters.empty:
             st.caption("No anchor-window fix events.")
         else:
             st.dataframe(
                 clusters[[c for c in CLUSTER_COLUMNS if c in clusters.columns]],
+                alt="Observation cluster support, dates and distance to the pin",
                 column_config=CLUSTER_COLUMNS,
                 hide_index=True,
                 width="stretch",
@@ -269,15 +286,17 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
 
     left, right = st.columns(2)
     with left.container(border=True):
-        st.markdown("**Devices** · select a row to open it in device mobility")
-        report = validator.mobility_analyzer.generate_facility_mobility_report()
+        st.markdown("**Evidence identities** · select a row to open it in device mobility")
+        report = mobility_identities(validator)
         devices = (
             report[report["school_id_giga"] == school_id].reset_index(drop=True)
             if not report.empty
             else pd.DataFrame()
         )
+        keys = devices["evidence_device_key"].tolist() if not devices.empty else []
+        st.session_state[DEVICE_IDS_KEY] = keys
         if devices.empty:
-            st.caption("No devices.")
+            st.caption("No hardware or browser identities.")
         else:
             st.markdown(
                 " ".join(
@@ -285,9 +304,10 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
                     for cls, count in devices["mobility_class"].value_counts().items()
                 )
             )
-            st.session_state[DEVICE_IDS_KEY] = devices["device_id"].tolist()
+            devices["identity"] = devices["evidence_device_key"].map(evidence_labels(keys))
             st.dataframe(
                 devices[[c for c in DEVICE_COLUMNS if c in devices.columns]],
+                alt="Select a hardware or browser identity to inspect its mobility",
                 column_config=DEVICE_COLUMNS,
                 hide_index=True,
                 width="stretch",
@@ -304,6 +324,7 @@ def render_tab_facility_truth(validator: FacilityValidator, geofence_radius_m: f
         else:
             st.dataframe(
                 profiles[[c for c in BSSID_COLUMNS if c in profiles.columns]],
+                alt="Network activity, hardware counts and hotspot signals for the selected facility",
                 column_config=BSSID_COLUMNS,
                 hide_index=True,
                 width="stretch",

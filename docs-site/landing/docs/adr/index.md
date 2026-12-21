@@ -24,3 +24,6 @@ An ADR records a decision that is hard to reverse, surprising without the contex
 | 0017 | [Ledger build pipeline](0017-ledger-build-pipeline.md) | Proposed | 2026-12-11 |
 | 0018 | [Dashboard: country index and Run-gated audits](0018-dashboard-index-and-run-gated-audits.md) | Proposed | 2026-12-12 |
 | 0019 | [Data handling tiers: public and private data](0019-data-handling-tiers.md) | Proposed | 2026-12-14 |
+| 0020 | [Correction eligibility and overlapping holds](0020-correction-eligibility.md) | Accepted | 2026-12-20 |
+| 0021 | [Evidence identity and fix events](0021-evidence-identity-and-events.md) | Accepted | 2026-12-20 |
+| 0022 | [Country settings, provenance and the v0.4 freeze gate](0022-provenance-and-freeze-gate.md) | Accepted | 2026-12-20 |

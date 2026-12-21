@@ -1,7 +1,7 @@
 ## Pillar 1: Entity Geofencing & Mobility Trajectory Detection
 
-!!! note "v0.3"
-    This page describes the v0.3 methodology, which the `MobilityAnalyzer` code implements. Settings are on the [Parameters](../blueprint/parameters.md) page.
+!!! note "v0.4"
+    `MobilityAnalyzer` classifies trajectories of evidence identities. A browser stand-in is not proof of a distinct physical device. See [Parameters](../blueprint/parameters.md) for settings.
 
 ### 1\. Why This Pillar Exists
 
@@ -15,23 +15,23 @@ In real-world deployment scenarios:
 
 *   Users run speedtests while connected to mobile hotspots or in transit.
 
-If telemetry from a roaming laptop is blindly assigned to a static school facility, speedtest results recorded at a teacher's home 50 kilometers away will pollute the connectivity baseline of the school building. Pillar 1 evaluates hardware movement at the individual device level, separating fixed facility anchors from mobile or commuting hardware.
+Assigning every test from a roaming laptop to a school can mix home and school measurements. Pillar 1 describes movement without assuming the school pin is correct. An apparent relocation is a pattern of observations, not confirmation that equipment was transferred.
 
 ### 2\. Core Research Objectives
 
-*   **Isolate Device Trajectories:** Track individual hardware instances (`device_id` / `browser_id`) across time and space using DBSCAN on fix events.
+*   **Isolate Trajectories:** Group fix events by a typed `evidence_device_key`. Use observed hardware first and a browser stand-in only when `device_id` is null. Never write the stand-in into the hardware column.
 
 *   **Classify Without a Facility Prior:** A device is classified from its own clusters and dates. It does not depend on the facility centroid, so a wrong centroid cannot make every device look mobile.
 
 *   **Separate Class From Evidence:** Every device reports a mobility class and, separately, `evidence_device_days`.
 
-*   **Classify Hardware Mobility Taxonomy:**
+*   **Classify Mobility:**
 
     1. `STATIONARY`: One supported cluster with a low noise share.
 
     2. `COMMUTER`: Two or more supported clusters, with the device switching between them at least `commuter_min_alternations` times.
 
-    3. `RELOCATED`: Two or more supported clusters with fewer switches, meaning the device moved and stayed.
+    3. `RELOCATED`: Two or more supported clusters with fewer switches, consistent with a move followed by a stay.
 
     4. `HIGH_MOBILITY`: Enough evidence, but no supported cluster, or too much noise.
 
@@ -39,9 +39,11 @@ If telemetry from a roaming laptop is blindly assigned to a static school facili
 
 ### 3\. Key Analytical Mechanics
 
-*   **Fix Events:** Rows are collapsed into fix events. Carried fixes (coordinates repeated under a different network) are excluded. See [Blueprint Section 2](../blueprint/technical_blueprint.md#2-evidence-unit-fix-events).
+*   **Identity recovery:** Attach a browser-only observation to hardware only when that browser maps to exactly one observed hardware ID in the same facility and window. Start early and late windows independently. Missing both IDs? A `nullrow:` sentinel adds no device-days.
 
-*   **DBSCAN Clustering:** Haversine DBSCAN on fix events with `device_eps_m` and `device_min_samples`.
+*   **Fix events:** Sort by UTC creation time with deterministic observation tie-breaks. Changing school starts a new event, not a new run. Thus an unchanged fix seen under a different associated network at the next school can still be recognised as carried and excluded. See [Blueprint Section 2](../blueprint/technical_blueprint.md#2-evidence-unit-fix-events).
+
+*   **DBSCAN Clustering:** Haversine DBSCAN on non-carried events from all days and hours with `device_eps_m` and `device_min_samples`. Only anchor selection applies the operational window.
 
 *   **Supported Clusters:** A cluster counts only when it spans at least `min_cluster_device_days` days. Single-day excursions become noise.
 

@@ -2,29 +2,33 @@
 Replay two versions of the spatial methodology on the same ledger.
 
 Each version runs in its own process against its own source tree: the
-baseline from a temporary git worktree, the candidate from this checkout.
-Both national audits are saved as Parquet, and a Markdown report is printed
+baseline from a private git archive, the candidate from this checkout.
+Both national audits are saved as Parquet, and a Markdown report is saved
 with flag counts, the Track 1 flag transition matrix, device classes,
 hotspot-tagged BSSIDs, and selected facilities.
 
 A `--build` resolves through the ledger store, and both versions' Track 3
 reads that build's pins snapshot, so they compare on the same pins and a
 replay never calls Delta Sharing. The report records the build_id.
-`--ledger` replays an archived ledger file.
+An archived ledger alone cannot verify pins and is rejected.
 
 Usage:
     python scripts/replay_versions.py --build XXX
     python scripts/replay_versions.py --build XXX@<build_id> --cases ID1,ID2
-    python scripts/replay_versions.py --ledger /path/to/archived_ledger.csv
 
-Outputs go to `--out` (default `/tmp/gigameter-replay`), never into the
-repository, because they contain facility and device identifiers.
+Outputs are private, including the device transitions. They stay under
+data/v04-experiments/V04_GATE/local/replay/<ISO3> (ADR 0022). `--out`
+may specify a subdirectory of the replay root; the country is appended
+unless it is already the last path component.
 """
 
 import argparse
+import io
 import json
+import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,40 +51,101 @@ AUDIT_COLUMNS = (
     "strategy_agreement",
     "entity_attribution_flag",
     "distinct_devices",
+    "methodology_version",
+    "code_git_sha",
+    "config_hash",
+    "country_iso3",
+    "effective_workdays",
+    "entity_pins_source",
+    "entity_pins_verified",
+    "hardware_ssid_name_match",
+    "contributing_centroids",
+    "hardware_centroids",
+    "real_device_count",
+    "evidence_device_count",
+    "support_basis",
+    "action_hold_reason",
+    "action_hold_reasons",
+    "pin_offset_advisory",
+    "g2_priority",
 )
+
+
+@dataclass(frozen=True)
+class ReplayInputs:
+    ledger: Path
+    pins: Path
+    build_id: str
+    iso3: str
+
+
+def output_dir(iso3: str, requested: Optional[str]) -> Path:
+    """Confine both driver and worker writes, including explicit output paths."""
+    private = REPO / "data/v04-experiments/V04_GATE/local/replay"
+    directory = Path(requested).expanduser().absolute() if requested else private
+    if directory.name != iso3:
+        directory /= iso3
+    if (
+        not re.fullmatch("[A-Z]{3}", iso3)
+        or not directory.is_relative_to(private)
+        or directory.resolve() != directory
+    ):
+        raise ValueError(f"Use a private output directory under {private} without symlinks or traversal.")
+    return directory
+
+
+def _device_classes(frame):
+    """Map legacy hardware into the typed namespace; missing identities never join."""
+    if frame.empty:
+        return frame.reindex(columns=["evidence_device_key", "mobility_class"])
+    if "evidence_device_key" not in frame:
+        frame = frame.dropna(subset=["device_id"])
+        frame = frame.assign(evidence_device_key="hardware:" + frame["device_id"].astype(str))
+    valid = frame["evidence_device_key"].str.startswith(("hardware:", "browser:"), na=False)
+    return frame.loc[valid, ["evidence_device_key", "mobility_class"]]
 
 
 # ----------------------------------------------------------------------
 # Worker: runs inside one source tree
 # ----------------------------------------------------------------------
-def run_worker(root: str, ledger: str, out: str, pins: str) -> None:
-    import warnings
-
-    warnings.filterwarnings("ignore")
-    sys.path.insert(0, root)
+def run_worker(root: Path, inputs: ReplayInputs, directory: Path) -> None:
     import pandas as pd
 
     from src.spatial_intelligence.facility_validator import FacilityValidator
     from src.utils.data_loader import TelemetryLoader
 
-    df = TelemetryLoader().load(file_path=ledger)
-    kwargs = {"telemetry_df": df}
-    if pins:
-        kwargs["entity_pins"] = pd.read_parquet(pins)
-    validator = FacilityValidator(**kwargs)
+    directory = output_dir(inputs.iso3, str(directory))
+    candidate = root == REPO
+    if candidate:
+        # v0.3.2 has neither ledger_store nor snapshots. Keep these imports local.
+        from src.spatial_intelligence.snapshots import verify_build
+        from src.utils.ledger_store import LEDGER_DIR_ENV, resolve_ledger
+
+        build = resolve_ledger(
+            inputs.iso3, inputs.build_id, environ={LEDGER_DIR_ENV: str(inputs.ledger.parents[2])}
+        )
+        if build.ledger_path != inputs.ledger or build.pins_path != inputs.pins:
+            raise ValueError("Worker paths differ from the selected build.")
+        verify_build(build)
+        pins = build
+    else:
+        pins = pd.read_parquet(inputs.pins)
+
+    df = TelemetryLoader().load(file_path=inputs.ledger)
+    validator = FacilityValidator(telemetry_df=df, country_iso3=inputs.iso3, entity_pins=pins)
     audit = validator.run_national_facility_audit().copy()
-    for column in AUDIT_COLUMNS:
-        if column not in audit.columns:
-            audit[column] = None
-    audit = audit[list(AUDIT_COLUMNS)]
+    if candidate:
+        if audit.empty or not audit["entity_pins_verified"].fillna(False).all():
+            raise ValueError("Replay requires verified build pins for every facility.")
+        audit = audit[list(AUDIT_COLUMNS)]
+    else:
+        audit = audit.reindex(columns=AUDIT_COLUMNS)
     audit["hardware_anomaly_tags"] = audit["hardware_anomaly_tags"].map(
         lambda tags: tags if isinstance(tags, str) else ", ".join(tags or []) or "NONE"
     )
-    audit.to_parquet(out)
 
     profiler_df = validator.spatial_profiler.df
-    report = validator.mobility_analyzer.generate_facility_mobility_report()
-    report[["device_id", "mobility_class"]].to_parquet(Path(out).with_name(Path(out).stem + "_devices.parquet"))
+    devices = _device_classes(validator.mobility_analyzer.generate_facility_mobility_report())
     hotspot_bssids = profiler_df.loc[
         profiler_df["is_mobile_hotspot"].astype(bool), "detected_wifi_bssid"
     ].dropna()
@@ -91,27 +156,37 @@ def run_worker(root: str, ledger: str, out: str, pins: str) -> None:
         "bssids": int(df["detected_wifi_bssid"].nunique()),
         "hotspot_rows": int(profiler_df["is_mobile_hotspot"].astype(bool).sum()),
         "hotspot_bssids": int(hotspot_bssids.nunique()),
-        "device_classes": report["mobility_class"].value_counts().to_dict() if not report.empty else {},
+        "device_classes": devices["mobility_class"].value_counts().to_dict(),
         "pins_source": getattr(validator, "entity_pins_source", None),
     }
-    Path(out).with_suffix(".json").write_text(json.dumps(stats))
+    stem = "candidate_audit" if candidate else "baseline_audit"
+    # Replace files, never follow existing output-file symlinks or hard links.
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        stage = Path(tmp)
+        audit.to_parquet(stage / f"{stem}.parquet", index=False)
+        devices.to_parquet(stage / f"{stem}_devices.parquet", index=False)
+        (stage / f"{stem}.json").write_text(json.dumps(stats))
+        for path in stage.iterdir():
+            path.replace(directory / path.name)
 
 
 # ----------------------------------------------------------------------
 # Driver
 # ----------------------------------------------------------------------
-def _run_version(root: Path, ledger: Path, out: Path, pins: Optional[Path]) -> dict:
+def _run_version(root: Path, inputs: ReplayInputs, directory: Path) -> dict:
     cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
         "--worker",
         "--root", str(root),
-        "--ledger", str(ledger),
-        "--audit-out", str(out),
-        "--pins", str(pins or ""),
+        "--build", f"{inputs.iso3}@{inputs.build_id}",
+        "--worker-ledger", str(inputs.ledger),
+        "--pins", str(inputs.pins),
+        "--out", str(directory),
     ]
     subprocess.run(cmd, cwd=root, check=True)
-    return json.loads(out.with_suffix(".json").read_text())
+    name = "candidate_audit.json" if root == REPO else "baseline_audit.json"
+    return json.loads((directory / name).read_text())
 
 
 def _md_table(frame) -> str:
@@ -142,7 +217,7 @@ def report(
     lines.append(f"Build: `{build_id}`.\n" if build_id else "Build: none; an archived ledger file.\n")
     lines.append(
         f"{cand_stats['rows']:,} rows, {cand_stats['facilities']} facilities, "
-        f"{cand_stats['devices']} devices, {cand_stats['bssids']} BSSIDs. "
+        f"{cand_stats['devices']} hardware devices, {cand_stats['bssids']} BSSIDs. "
         f"Track 3 pins: baseline {base_stats['pins_source']}, candidate {cand_stats['pins_source']}.\n"
     )
 
@@ -156,7 +231,10 @@ def report(
     counts.index.name = "flag"
     lines.append(_md_table(counts) + "\n")
 
-    merged = base.merge(cand, on="school_id_giga", how="outer", suffixes=("_base", "_cand"), indicator=True)
+    merged = base.merge(
+        cand, on="school_id_giga", how="outer", suffixes=("_base", "_cand"),
+        indicator=True, validate="one_to_one",
+    )
     matrix = pd.crosstab(
         merged["location_verification_flag_base"].fillna("(absent)"),
         merged["location_verification_flag_cand"].fillna("(absent)"),
@@ -174,13 +252,17 @@ def report(
     )
 
     lines.append("## Device classes and hotspot tags\n")
+    lines.append("Classes count evidence identities. Browser stand-ins are not hardware.\n")
     classes = pd.DataFrame(
         {"baseline": base_stats["device_classes"], "candidate": cand_stats["device_classes"]}
     ).fillna(0).astype(int)
     classes.index.name = "class"
     lines.append(_md_table(classes) + "\n")
     if base_dev is not None and cand_dev is not None:
-        devices = base_dev.merge(cand_dev, on="device_id", how="outer", suffixes=("_base", "_cand"))
+        devices = _device_classes(base_dev).merge(
+            _device_classes(cand_dev), on="evidence_device_key", how="outer",
+            suffixes=("_base", "_cand"), validate="one_to_one",
+        )
         device_matrix = pd.crosstab(
             devices["mobility_class_base"].fillna("(absent)"),
             devices["mobility_class_cand"].fillna("(absent)"),
@@ -207,6 +289,7 @@ def report(
             "location_verification_flag", "location_confidence_score", "govt_displacement_m",
             "hardware_anomaly_tags", "location_confidence_level", "recommended_action",
             "anchor_resolved_by", "entity_attribution_flag",
+            "real_device_count", "evidence_device_count", "support_basis", "action_hold_reasons", "g2_priority",
         ]
         for case in cases:
             row = merged[merged["school_id_giga"] == case]
@@ -223,19 +306,10 @@ def report(
     return "\n".join(lines)
 
 
-@dataclass(frozen=True)
-class ReplayInputs:
-    """What one replay reads: a ledger, the Track 3 pins both versions use, and the build they came from."""
-
-    ledger: Path
-    pins: Optional[Path]
-    build_id: Optional[str]
-
-
 def _parse_build_ref(value: str) -> Tuple[str, Optional[str]]:
     """`ISO3` or `ISO3@build_id`."""
     iso3, at, build_id = value.partition("@")
-    if not iso3 or (at and not build_id):
+    if not re.fullmatch("[A-Z]{3}", iso3) or (at and not re.fullmatch("[a-zA-Z0-9_-]+", build_id)):
         raise argparse.ArgumentTypeError(f"expected ISO3 or ISO3@build_id, got {value!r}")
     return iso3, build_id or None
 
@@ -249,41 +323,49 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         metavar="ISO3[@build_id]",
         help="Build to replay, LATEST unless a build_id is given. Both versions' Track 3 reads its pins snapshot.",
     )
-    source.add_argument("--ledger", help="Archived CSV or Parquet ledger file, pre-enriched.")
+    source.add_argument("--ledger", help=argparse.SUPPRESS)
     parser.add_argument("--baseline-ref", default=DEFAULT_BASELINE_REF, help="Git ref of the baseline version.")
     parser.add_argument("--cases", default="", help="Comma-separated facility IDs to list in detail.")
-    parser.add_argument("--out", default="/tmp/gigameter-replay", help="Output directory.")
+    parser.add_argument("--out", help="Private replay subdirectory, scoped by country.")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--root", help=argparse.SUPPRESS)
-    parser.add_argument("--audit-out", help=argparse.SUPPRESS)
-    parser.add_argument("--pins", default="", help=argparse.SUPPRESS)
-    return parser.parse_args(argv)
+    parser.add_argument("--worker-ledger", help=argparse.SUPPRESS)
+    parser.add_argument("--pins", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.worker and not (args.root and args.build and args.build[1] and args.worker_ledger and args.pins):
+        parser.error("Workers require a source tree and exact build with ledger and pins.")
+    return args
 
 
 def resolve_inputs(args: argparse.Namespace, *, environ: Optional[Mapping[str, str]] = None) -> ReplayInputs:
     """
     The ledger and pins a replay reads.
 
-    A `--build` resolves through the ledger store to that build's ledger and
-    pins snapshot. A `--ledger` file has no pins snapshot or build_id.
+    Verify the specific immutable build before starting either worker.
 
     Raises:
         LedgerNotFoundError: The build does not resolve.
     """
-    if args.ledger:
-        return ReplayInputs(ledger=Path(args.ledger).resolve(), pins=None, build_id=None)
+    if args.ledger is not None:
+        raise ValueError("v0.4 replay requires --build with verified ledger and pins.")
+    from src.spatial_intelligence.snapshots import verify_build
     from src.utils.ledger_store import resolve_ledger
 
     iso3, build_id = args.build
     build = resolve_ledger(iso3, build_id, environ=environ)
-    return ReplayInputs(ledger=build.ledger_path.resolve(), pins=build.pins_path.resolve(), build_id=build.build_id)
+    verify_build(build)
+    return ReplayInputs(build.ledger_path.resolve(), build.pins_path.resolve(), build.build_id, build.iso3)
 
 
 def main() -> None:
     args = parse_args()
 
     if args.worker:
-        run_worker(args.root, args.ledger, args.audit_out, args.pins)
+        root = Path(args.root).resolve()
+        sys.path.insert(0, str(root))
+        iso3, build_id = args.build
+        inputs = ReplayInputs(Path(args.worker_ledger), Path(args.pins), build_id, iso3)
+        run_worker(root, inputs, output_dir(iso3, args.out))
         return
 
     import pandas as pd
@@ -293,22 +375,17 @@ def main() -> None:
 
     try:
         inputs = resolve_inputs(args)
-    except LedgerNotFoundError as error:
+        out = output_dir(inputs.iso3, args.out)
+    except (LedgerNotFoundError, ValueError) as error:
         sys.exit(f"replay_versions: {error}")
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="gigameter-baseline-") as tmp:
-        worktree = Path(tmp) / "baseline"
-        subprocess.run(
-            ["git", "worktree", "add", "--detach", "-q", str(worktree), args.baseline_ref],
-            cwd=REPO,
-            check=True,
-        )
-        try:
-            base_stats = _run_version(worktree, inputs.ledger, out / "baseline_audit.parquet", inputs.pins)
-        finally:
-            subprocess.run(["git", "worktree", "remove", "--force", str(worktree)], cwd=REPO, check=True)
-    cand_stats = _run_version(REPO, inputs.ledger, out / "candidate_audit.parquet", inputs.pins)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Each country gets a distinct frozen source tree, without shared worktree locks.
+    with tempfile.TemporaryDirectory(dir=out, prefix="baseline-") as tmp:
+        archive = subprocess.check_output(["git", "archive", "--format=tar", "--", args.baseline_ref, "src"], cwd=REPO)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+            source.extractall(tmp, filter="data")
+        base_stats = _run_version(Path(tmp), inputs, out)
+    cand_stats = _run_version(REPO, inputs, out)
 
     text = report(
         pd.read_parquet(out / "baseline_audit.parquet"),
@@ -320,8 +397,11 @@ def main() -> None:
         pd.read_parquet(out / "candidate_audit_devices.parquet"),
         build_id=inputs.build_id,
     )
-    (out / "report.md").write_text(text)
-    print(text)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        path = Path(tmp) / "report.md"
+        path.write_text(text)
+        path.replace(out / path.name)
+    print(f"{inputs.iso3}@{inputs.build_id}: {out / 'report.md'}")
 
 
 if __name__ == "__main__":

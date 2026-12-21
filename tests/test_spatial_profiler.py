@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 import pytest
 
+from src.spatial_intelligence import fix_events
 from src.spatial_intelligence.config import (
     DEFAULT_CONFIG,
     STRATEGY_GOVT_PROXIMITY,
@@ -43,10 +44,10 @@ def _summary(df, **kwargs):
     return profiler, summary.iloc[0]
 
 
-def _window_frame(hours: list[int]) -> pd.DataFrame:
+def _window_frame(hours: list[int], *, day: int = 6) -> pd.DataFrame:
     rows = []
     for hour in hours:
-        when = datetime(2026, 7, 6, hour, 10)
+        when = datetime(2026, 7, day, hour, 10)
         rows.append(
             row(
                 school="S1",
@@ -54,13 +55,71 @@ def _window_frame(hours: list[int]) -> pd.DataFrame:
                 when=when,
                 point=(10.0, 20.0),
                 accuracy=15.0,
-                bssid="00:00:5e:00:53:10",
+                bssid="fixture-router",
                 ssid="fixture",
                 govt=(10.0, 20.0),
                 school_name="Fixture",
             )
         )
     return frame(rows)
+
+
+@pytest.mark.parametrize(("country", "workday"), [("UZB", True), ("QQA", False)])
+def test_direct_constructors_resolve_saturday_without_filtering_mobility(country, workday):
+    start, end = DEFAULT_CONFIG.operational_hours
+    telemetry = _window_frame([start, end + 1], day=11)
+    profiler = SpatialProfiler(telemetry, country_iso3=country)
+    summary = profiler.build_facility_spatial_summary().iloc[0]
+    assert summary["anchor_window_events"] == int(workday)
+    assert summary["config_hash"] == DEFAULT_CONFIG.config_hash
+
+    mobility = MobilityAnalyzer(telemetry, country_iso3=country)
+    events = mobility.build_device_event_table()
+    assert events["is_workday"].tolist() == [workday, workday]
+    assert events["is_operational_hours"].tolist() == [True, False]
+
+
+def test_anchor_counts_evidence_once_per_day_but_distinct_devices_is_hardware_only():
+    telemetry = _window_frame([9, 10, 11, 12]).assign(
+        device_id=["D1", None, None, None], browser_id=["linked", "linked", "D1", "other"]
+    )
+    profiler, summary = _summary(telemetry)
+    cluster = profiler.facility_clusters.iloc[0]
+    assert summary["distinct_devices"] == 1
+    assert profiler.build_bssid_profiles().iloc[0]["distinct_devices"] == 1
+    assert summary["anchor_support_events"] == 4
+    assert summary["facility_device_days"] == summary["anchor_support_device_days"] == 3
+    assert summary["anchor_support_devices"] == cluster["devices"] == 3
+    assert cluster["name_match_device_days"] == 3
+    assert summary["anchor_device_ids"] == cluster["device_ids"] == [
+        "browser:D1", "browser:other", "hardware:D1",
+    ]
+    assert profiler.summarize_governance()["devices"] == 3
+    assert profiler.plot_daily_coverage().data[1].y.tolist() == [3]
+
+
+def test_unidentified_scans_do_not_supply_devices_or_support(monkeypatch):
+    telemetry = _window_frame([9, 10]).assign(device_id=None, measurement_id=[1, 2])
+    profiler, summary = _summary(telemetry)
+    assert summary["total_valid_geo_records"] == 2
+    assert summary["facility_device_days"] == summary["anchor_support_device_days"] == 0
+    assert summary["anchor_support_devices"] == summary["distinct_devices"] == 0
+    assert not summary["anchor_supported"]
+    assert not summary["ssid_name_match"]
+    assert profiler.summarize_governance()["devices"] == 0
+    mobility = MobilityAnalyzer(telemetry, fix_event_rows=profiler.fix_event_rows)
+    for table in (mobility.generate_facility_mobility_report(), mobility.build_device_event_table()):
+        assert table.empty
+        assert {"evidence_device_key", "device_id", "mobility_class"} <= set(table)
+    assert "error" in mobility.analyze_device_mobility("nullrow:1")
+
+    # Replay the same slice with the pre-S4 identity-only settings.
+    monkeypatch.setattr(fix_events, "_EVENT_FIXES", False)
+    reference, old = _summary(telemetry)
+    assert old["facility_device_days"] == old["anchor_support_devices"] == 2
+    assert old["distinct_devices"] == 0
+    assert reference.summarize_governance()["devices"] == 2
+    assert len(MobilityAnalyzer(telemetry).generate_facility_mobility_report()) == 2
 
 
 def test_profiler_recomputes_a_missing_operational_hours_flag_from_local_hour():
@@ -216,12 +275,12 @@ def test_router_seen_at_two_places_on_several_days_is_mobile():
         for hour in (9, 14):
             rows.append(
                 row(school="SCH_M", device="DEV_M", when=when.replace(hour=hour),
-                    point=offset(place, hour, day), accuracy=30.0, bssid="aa:00:00:00:00:99",
+                    point=offset(place, hour, day), accuracy=30.0, bssid="moving-router",
                     ssid="Router", govt=ORIGIN, school_name="School M")
             )
     profiler = SpatialProfiler(frame(rows))
 
-    assert "aa:00:00:00:00:99" in profiler.mobile_bssids
+    assert "moving-router" in profiler.mobile_bssids
     assert profiler.df["is_mobile_hotspot"].all()
 
 
@@ -235,8 +294,8 @@ def test_bssid_profiles_report_fix_events_and_carried_rows():
 
 
 def test_locally_administered_bit():
-    assert is_locally_administered("02:00:00:00:00:06")
-    assert not is_locally_administered("00:00:5e:00:53:04")
+    assert is_locally_administered(C_PHONE_BSSID)
+    assert not is_locally_administered(C_SCHOOL_BSSID)
     assert not is_locally_administered(None)
     assert not is_locally_administered("zz")
 

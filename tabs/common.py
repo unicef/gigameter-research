@@ -4,6 +4,7 @@ Purpose: Shared labels, colours, documentation links and table formats for
          the dashboard tabs.
 """
 
+import hashlib
 import math
 from typing import Dict, Iterable, List, Optional, Sequence
 
@@ -105,10 +106,10 @@ def open_facility(school_id: str) -> None:
     st.session_state[TAB_KEY] = TAB_FACILITY
 
 
-def open_device(school_id: str, device_id: str) -> None:
-    """Callback: show a device in the mobility tab."""
+def open_device(school_id: str, evidence_key: str) -> None:
+    """Callback: show the selected evidence identity in the mobility tab."""
     st.session_state[DEVICE_SCHOOL_KEY] = school_id
-    st.session_state[DEVICE_KEY] = device_id
+    st.session_state[DEVICE_KEY] = evidence_key
     st.session_state[TAB_KEY] = TAB_DEVICE
 
 
@@ -161,6 +162,21 @@ def short_ids(ids: Sequence[str], min_length: int = 8) -> Dict[str, str]:
         if len(set(prefixes.values())) == len(ids):
             return prefixes
     return {i: i for i in ids}
+
+
+def evidence_labels(keys: Sequence[str]) -> Dict[str, str]:
+    """Use the same short, typed labels in the inspector and mobility picker."""
+    digests = {key: hashlib.sha256(key.partition(":")[2].encode()).hexdigest() for key in keys}
+    prefixes = short_ids(list(digests.values()))
+    return {key: f"{key.partition(':')[0].capitalize()} {prefixes[digest]}" for key, digest in digests.items()}
+
+
+def mobility_identities(validator) -> pd.DataFrame:
+    """Bookkeeping-only rows must never become selectable identities."""
+    report = validator.mobility_analyzer.generate_facility_mobility_report()
+    if report.empty:
+        return report
+    return report[report["evidence_device_key"].str.startswith(("hardware:", "browser:"), na=False)]
 
 
 # -------------------------------------------------------------------

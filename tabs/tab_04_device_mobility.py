@@ -17,19 +17,20 @@ from tabs.common import (
     MOBILITY_BADGE,
     badge,
     category_label,
+    evidence_labels,
     facility_label,
     fmt_m,
+    mobility_identities,
     plural,
-    short_ids,
     style_cluster_traces,
 )
 
 
 def render_tab_device_mobility(validator: FacilityValidator) -> None:
     analyzer = validator.mobility_analyzer
-    report = analyzer.generate_facility_mobility_report()
+    report = mobility_identities(validator)
     if report.empty:
-        st.info("No devices with fix events in this ledger.")
+        st.info("No hardware or browser identities with fix events in this ledger.")
         return
 
     names = dict(zip(report["school_id_giga"], report["school_name"]))
@@ -47,23 +48,23 @@ def render_tab_device_mobility(validator: FacilityValidator) -> None:
     devices = report[report["school_id_giga"] == school_id].sort_values(
         "evidence_device_days", ascending=False
     )
-    by_device = devices.set_index("device_id")
-    options = devices["device_id"].tolist()
+    by_device = devices.set_index("evidence_device_key")
+    options = by_device.index.tolist()
     if st.session_state.get(DEVICE_KEY) not in options:
         st.session_state[DEVICE_KEY] = options[0]
-    prefixes = short_ids(options)
-    device_id = pick_device.selectbox(
-        "Device",
+    labels = evidence_labels(options)
+    evidence_key = pick_device.selectbox(
+        "Evidence identity",
         options=options,
         format_func=lambda d: (
             f"{category_label(by_device.loc[d, 'mobility_class'])} · "
-            f"{plural(int(by_device.loc[d, 'evidence_device_days']), 'day')} · {prefixes[str(d)]}"
+            f"{plural(int(by_device.loc[d, 'evidence_device_days']), 'day')} · {labels[d]}"
         ),
         key=DEVICE_KEY,
-        help="Mobility class, evidence days, and the start of the device ID. Type to search.",
+        help="Mobility class, evidence days, identity type and short hash. Browser stand-ins are not hardware.",
     )
 
-    res = analyzer.analyze_device_mobility(device_id)
+    res = analyzer.analyze_device_mobility(evidence_key)
     if "error" in res:
         st.error(res["error"])
         return
@@ -74,7 +75,7 @@ def render_tab_device_mobility(validator: FacilityValidator) -> None:
         else "the device's dominant cluster (no facility anchor)"
     )
     st.markdown(
-        f"{badge(res['mobility_class'], MOBILITY_BADGE)} · device `{device_id}` · "
+        f"{badge(res['mobility_class'], MOBILITY_BADGE)} · `{labels[evidence_key]}` · "
         f"[classification rules]({DOCS['mobility']}) · config `{res['config_hash']}`"
     )
     kpis = [
@@ -109,16 +110,24 @@ def render_tab_device_mobility(validator: FacilityValidator) -> None:
     left, right = st.columns([3, 2])
     with left.container(border=True):
         st.markdown("**Map** · fix events by device cluster")
-        st.plotly_chart(style_cluster_traces(analyzer.plot_device_mobility_map(device_id)), width="stretch")
+        st.plotly_chart(
+            style_cluster_traces(analyzer.plot_device_mobility_map(evidence_key)),
+            alt="Locations of the selected identity's fix events relative to its reference point",
+        )
     with right:
         with st.container(border=True):
             st.markdown("**Clusters over time** · fix events per day")
-            st.plotly_chart(style_cluster_traces(analyzer.plot_cluster_calendar(device_id)), width="stretch")
+            st.plotly_chart(
+                style_cluster_traces(analyzer.plot_cluster_calendar(evidence_key)),
+                alt="Daily fix events showing when each location cluster was active",
+            )
         with st.container(border=True):
             st.markdown("**Distance by hour of day**")
-            by_hour = style_cluster_traces(analyzer.plot_commuter_time_of_day_scatter(device_id))
-            st.plotly_chart(by_hour.update_layout(margin=dict(l=70)), width="stretch")
+            by_hour = style_cluster_traces(analyzer.plot_commuter_time_of_day_scatter(evidence_key))
+            st.plotly_chart(by_hour.update_layout(margin=dict(l=70)), alt="Distance to the reference by local hour")
 
     with st.container(border=True):
         st.markdown(f"**Distance from {reference} over time**")
-        st.plotly_chart(analyzer.plot_displacement_timeline(device_id), width="stretch")
+        st.plotly_chart(
+            analyzer.plot_displacement_timeline(evidence_key), alt=f"Changes in distance from {reference} over time"
+        )

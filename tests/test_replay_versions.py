@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from ledger_fixtures import fake_build
 
+from scripts import replay_versions as replay
 from scripts.replay_versions import parse_args, report, resolve_inputs
 from src.utils.ledger_store import LedgerNotFoundError
 
@@ -34,6 +35,7 @@ def test_a_country_resolves_to_its_latest_build_ledger_and_pins(tmp_path):
     assert inputs.ledger == build_dir / "ledger.parquet"
     assert inputs.pins == build_dir / "pins.parquet"
     assert inputs.build_id == NEW_BUILD
+    assert inputs.iso3 == COUNTRY_A
 
 
 def test_a_build_id_resolves_to_that_exact_build_instead_of_latest(tmp_path):
@@ -69,14 +71,43 @@ def test_an_unknown_build_id_names_it_and_the_ledger_root(tmp_path):
     assert str(tmp_path) in str(error.value)
 
 
-def test_an_archived_ledger_file_replays_without_a_pins_snapshot_or_build_id(tmp_path):
+def test_an_archived_ledger_cannot_replay_without_verified_pins(tmp_path):
     archived = tmp_path / "archive" / "ledger.csv"
+    with pytest.raises(ValueError, match="--build"):
+        resolve_inputs(parse_args(["--ledger", str(archived)]), environ={})
 
-    inputs = resolve_inputs(parse_args(["--ledger", str(archived)]), environ={})
 
-    assert inputs.ledger == archived.resolve()
-    assert inputs.pins is None
-    assert inputs.build_id is None
+@pytest.mark.parametrize("filename", ["ledger.parquet", "pins.parquet"])
+def test_corrupt_build_is_rejected_before_replay(tmp_path, filename):
+    environ = _ledger_root(tmp_path)
+    path = tmp_path / COUNTRY_A / OLD_BUILD / filename
+    path.write_bytes(path.read_bytes() + b"changed")
+    with pytest.raises(ValueError):
+        resolve_inputs(parse_args(["--build", f"{COUNTRY_A}@{OLD_BUILD}"]), environ=environ)
+
+
+def test_outputs_are_country_scoped_even_for_a_shared_explicit_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "REPO", tmp_path)
+    private = tmp_path / "data/v04-experiments/V04_GATE/local/replay"
+    for country in (COUNTRY_A, COUNTRY_B):
+        args = parse_args(["--build", country])
+        assert replay.output_dir(country, args.out) == private / country
+        custom = private / "rerun"
+        assert replay.output_dir(country, str(custom)) == custom / country
+        assert replay.output_dir(country, str(custom / country)) == custom / country
+
+
+def test_output_paths_cannot_escape_private_replay_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay, "REPO", tmp_path)
+    private = tmp_path / "data/v04-experiments/V04_GATE/local/replay"
+    private.mkdir(parents=True)
+    (private / "link").symlink_to(tmp_path)
+    for path in (tmp_path, private / "../../shareable", private / "link", Path("/tmp")):
+        with pytest.raises(ValueError, match="private"):
+            replay.output_dir(COUNTRY_A, str(path))
+    (private / COUNTRY_A).symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="private"):
+        replay.output_dir(COUNTRY_A, None)
 
 
 @pytest.mark.parametrize(
@@ -86,6 +117,9 @@ def test_an_archived_ledger_file_replays_without_a_pins_snapshot_or_build_id(tmp
         ["--build", COUNTRY_A, "--ledger", "ledger.csv"],
         ["--build", "@" + NEW_BUILD],
         ["--build", COUNTRY_A + "@"],
+        ["--build", "../QQA"],
+        ["--build", "QQA@../QQB"],
+        ["--build", "QQA@foo@bar"],
         ["--build", COUNTRY_A, "--country", COUNTRY_A],
     ],
 )
@@ -139,3 +173,25 @@ def test_the_report_names_the_track_3_pins_of_both_versions():
     text = report(_audit(), _audit(), _stats("telemetry"), _stats("entity_pins"), [], build_id=NEW_BUILD)
 
     assert "Track 3 pins: baseline telemetry, candidate entity_pins." in text
+
+
+def test_device_matrix_joins_legacy_hardware_but_not_missing_ids_or_browsers():
+    legacy = pd.DataFrame({"device_id": ["same", None], "mobility_class": ["BEFORE", "UNKNOWN"]})
+    current = pd.DataFrame({
+        "device_id": ["same", None, None, None],
+        "evidence_device_key": ["hardware:same", "browser:same", "browser:other", "nullrow:1"],
+        "mobility_class": ["AFTER", "STANDIN", "STANDIN", "UNKNOWN"],
+    })
+    stats = _stats("entity_pins")
+    text = report(_audit(), _audit(), stats, stats, [], legacy, current)
+    assert "| BEFORE | 1 | 0 |" in text
+    assert "| (absent) | 0 | 2 |" in text
+    assert "UNKNOWN" not in text
+    assert "same" not in text
+
+
+def test_duplicate_evidence_keys_never_multiply_transitions():
+    repeated = pd.DataFrame({"device_id": ["same"] * 2, "mobility_class": ["BEFORE"] * 2})
+    stats = _stats("entity_pins")
+    with pytest.raises(pd.errors.MergeError):
+        report(_audit(), _audit(), stats, stats, [], repeated, repeated)

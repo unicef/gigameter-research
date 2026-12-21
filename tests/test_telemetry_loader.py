@@ -42,6 +42,73 @@ def _telemetry(**overrides) -> pd.DataFrame:
     return pd.DataFrame([_telemetry_row(**overrides)])
 
 
+def test_evidence_namespaces_preserve_raw_hardware_and_allow_no_browser_column() -> None:
+    frame = pd.DataFrame(
+        [
+            _telemetry_row(device_id="browser:one", measurement_id=1),
+            _telemetry_row(device_id=None, browser_id="one", measurement_id=2),
+            _telemetry_row(device_id="nullrow:4", measurement_id=3),
+            _telemetry_row(device_id=pd.NA, measurement_id=4),
+        ]
+    )
+    loader = TelemetryLoader()
+    loaded = loader.load(frame)
+    assert loaded["evidence_device_key"].tolist() == [
+        "hardware:browser:one", "browser:one", "hardware:nullrow:4", "nullrow:4"
+    ]
+    pd.testing.assert_series_equal(loaded["device_id"], frame["device_id"])
+    assert "evidence_device_key" not in frame
+
+    without_browser = loader.load(loaded.drop(columns="browser_id"))
+    assert without_browser["evidence_device_key"].iloc[1] == "nullrow:2"
+    pd.testing.assert_frame_equal(loader.load(without_browser), without_browser)
+
+
+def test_evidence_recovery_requires_unique_hardware_in_this_facility_and_slice() -> None:
+    frame = pd.DataFrame([
+        _telemetry_row(school_id_giga=school, device_id=device, browser_id="shared")
+        for school, device in [
+            ("QQA-a", None), ("QQA-a", "one"), ("QQA-a", "one"),
+            ("QQA-b", "one"), ("QQA-b", "two"), ("QQA-b", None),
+            ("QQA-c", None),
+        ]
+    ])
+    loader = TelemetryLoader()
+    full = loader.load(frame)
+    assert full["evidence_device_key"].tolist() == [
+        "hardware:one", "hardware:one", "hardware:one",
+        "hardware:one", "hardware:two", "browser:shared", "browser:shared",
+    ]
+    pd.testing.assert_series_equal(full["device_id"], frame["device_id"])
+    pd.testing.assert_frame_equal(loader.load(full), full)
+
+    # A new slice can lose a mapping or disambiguate one.
+    sliced = loader.load(full.iloc[[0, 4, 5]])
+    assert sliced["evidence_device_key"].tolist() == [
+        "browser:shared", "hardware:two", "hardware:two"
+    ]
+    assert sliced["device_id"].isna().tolist() == [True, False, True]
+
+
+def test_unidentified_observations_without_measurements_get_stable_isolated_keys() -> None:
+    rows = pd.DataFrame([
+        _telemetry_row(device_id=None, detected_wifi_bssid=network)
+        for network in ("north", "south", "north")
+    ])
+    loader = TelemetryLoader()
+    loaded = loader.load(rows)
+    keys = loaded["evidence_device_key"]
+    assert keys.nunique() == len(rows)
+    assert keys.str.startswith("nullrow:").all()
+    pd.testing.assert_frame_equal(loader.load(loaded), loaded)
+
+    reordered = loader.load(rows.iloc[[1, 2, 0]].reset_index(drop=True))
+    pairs = ["detected_wifi_bssid", "evidence_device_key"]
+    assert sorted(loaded[pairs].itertuples(index=False)) == sorted(
+        reordered[pairs].itertuples(index=False)
+    )
+
+
 class FakeDB:
     def __init__(self, ok: bool = True, frame: pd.DataFrame | None = None) -> None:
         self.ok = ok
@@ -313,7 +380,7 @@ def test_summarize_governance_counts_ambient_and_hotspot_rows() -> None:
             ),
             _telemetry_row(
                 device_id="D2",
-                detected_wifi_bssid="aa:bb:cc:dd:ee:ff",
+                detected_wifi_bssid=":".join(f"{n:02x}" for n in range(6)),
                 detected_wifi_ssid="iPhone",
                 detected_location_accuracy=30.0,
                 is_operational_hours=False,
@@ -342,7 +409,7 @@ def test_facility_validator_reuses_spatial_summary() -> None:
         telemetry_df=_telemetry(
             govt_latitude=41.33,
             govt_longitude=19.82,
-            detected_wifi_bssid="aa:bb:cc:dd:ee:ff",
+            detected_wifi_bssid=":".join(f"{n:02x}" for n in range(6)),
             detected_location_accuracy=20.0,
             school_name="School One",
         )

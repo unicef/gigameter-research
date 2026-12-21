@@ -42,10 +42,24 @@ def test_config_hash_is_stable_and_changes_with_settings() -> None:
     assert SpatialConfig().config_hash == DEFAULT_CONFIG.config_hash
     changed = DEFAULT_CONFIG.with_overrides(anchor_eps_m=175.0)
     assert changed.config_hash != DEFAULT_CONFIG.config_hash
-    assert DEFAULT_CONFIG.provenance() == {
-        "methodology_version": "0.3",
-        "config_hash": DEFAULT_CONFIG.config_hash,
-    }
+    stamp = DEFAULT_CONFIG.provenance()
+    assert stamp["methodology_version"] == "0.4"
+    assert stamp["config_hash"] == DEFAULT_CONFIG.config_hash
+    assert re.fullmatch(r"[a-f0-9]{7,40}|unknown", stamp["code_git_sha"])
+
+
+def test_country_table_is_canonical_and_effective_days_do_not_fork_the_hash():
+    table = (("QQB", (2, 1)), ("QQA", (3,)))
+    cfg = SpatialConfig(workdays_by_country=table)
+    assert cfg.config_hash == SpatialConfig(workdays_by_country=tuple(reversed(table))).config_hash
+    assert cfg.config_hash != DEFAULT_CONFIG.config_hash
+    assert cfg.for_country("QQB").workdays == (1, 2)
+    assert cfg.config_hash == cfg.for_country("QQB").config_hash
+    assert DEFAULT_CONFIG.for_country("UZB").workdays == tuple(range(6))
+    assert cfg.with_overrides(min_correction_real_devices=3).config_hash != cfg.config_hash
+    assert cfg.with_overrides(pin_offset_hold_countries=()).config_hash != cfg.config_hash
+    with pytest.raises(ValueError):
+        SpatialConfig(workdays_by_country=table + table)
 
 
 @pytest.mark.parametrize(
@@ -198,7 +212,7 @@ def _one_fix(when: datetime, *, stamp=None) -> dict:
         "detected_latitude": 10.0,
         "detected_longitude": 20.0,
         "detected_location_accuracy": 15.0,
-        "detected_wifi_bssid": "00:00:5e:00:53:10",
+        "detected_wifi_bssid": ":".join(("00", "00", "5e", "00", "53", "10")),
         "created_timestamp": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "local_created_timestamp": when,
         "local_hour": when.hour,

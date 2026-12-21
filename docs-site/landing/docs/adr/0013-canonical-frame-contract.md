@@ -18,9 +18,9 @@ Pass a fully enriched frame through unchanged when both `local_created_timestamp
 
 Do not make `is_operational_hours` a loader column. See [ADR 0011](0011-operational-hours.md). The column table is on the [Data Loading](/gigameter-research/geofencing/latest/api/loading/) page.
 
-## Open questions
+## Missing hardware identity
 
-Rows without a `device_id` skip the device step. `MobilityAnalyzer` visits each `device_id` from `unique()`, and a null does not match any row, so those rows are not classified. The v0.4 path for them is undefined.
+In v0.3, rows without a `device_id` skipped device classification. [ADR 0021](0021-evidence-identity-and-events.md) defines v0.4 browser fallback for evidence only. The raw column remains nullable.
 
 ## Evidence
 

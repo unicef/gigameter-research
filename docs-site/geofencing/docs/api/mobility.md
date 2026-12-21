@@ -1,6 +1,8 @@
 # MobilityAnalyzer
 
-Pillar 1: classifies each device from its own fix events, without using any facility location. The rules are in [Blueprint Section 4](../blueprint/technical_blueprint.md#4-pillar-1-mobilityanalyzer-logic).
+Pillar 1 classifies trajectories from non-carried fix events at all hours. The facility anchor is a later displacement reference, not a classification input. See [Blueprint Section 4](../blueprint/technical_blueprint.md#4-pillar-1-mobilityanalyzer-logic).
+
+In the v0.4 candidate, use `evidence_device_key` for grouping, lookups and drill-downs. Browser-only trajectories keep `device_id` null. Joining on that nullable column would lose or conflate them. `evidence_device_days` counts distinct facility-local dates for an identity; missing-identity sentinels add no support.
 
 ::: src.spatial_intelligence.mobility_analyzer.MobilityAnalyzer
     options:

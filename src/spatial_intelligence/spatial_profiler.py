@@ -20,6 +20,7 @@ from gigaspatial.processing import calculate_distance as haversine_distance_mete
 
 from src.utils.data_loader import TelemetryLoader
 
+from . import fix_events
 from .config import (
     DEFAULT_CONFIG,
     STRATEGY_GOVT_PROXIMITY,
@@ -28,7 +29,6 @@ from .config import (
     SpatialConfig,
     in_operational_hours,
 )
-from .fix_events import build_fix_event_table, mark_fix_events
 from .geo import dbscan_labels, haversine_m, max_pairwise_distance_m, weighted_centroid
 from .name_match import ssid_matches_name
 from .plot_utils import add_log_x_vline
@@ -81,6 +81,14 @@ def _unique_values(series: pd.Series) -> List[Any]:
     return sorted({v for v in series.dropna()})
 
 
+def _evidence_rows(rows: pd.DataFrame) -> pd.DataFrame:
+    """Retain unidentified scans in raw totals, never as supporting evidence."""
+    if rows.empty or not fix_events._EVENT_FIXES:
+        return rows
+    unidentified = rows["evidence_device_key"].str.startswith("nullrow:")
+    return rows[~unidentified] if unidentified.any() else rows
+
+
 class SpatialProfiler:
     """
     Spatial analytics engine for GigaMeter telemetry.
@@ -124,7 +132,7 @@ class SpatialProfiler:
             file_path: `.csv` or `.parquet` ledger path.
             query_name: SQL template stem under `sql/`.
             query_params: Placeholder values for the SQL template.
-            country_iso3: Country code used to load Delta school pins.
+            country_iso3: Country code for anchor workdays and Delta school pins.
             schools_df: Official school metadata used when govt pins are absent.
             timestamp_col: UTC timestamp column used during local-time enrichment.
             db: Optional database client. Built from `.env` when a query needs one.
@@ -132,7 +140,7 @@ class SpatialProfiler:
                 school pins must be loaded.
             config: Methodology settings.
         """
-        self.config = config
+        self.config = config.for_country(country_iso3)
         self.df = TelemetryLoader().load(
             telemetry_df=telemetry_df,
             file_path=file_path,
@@ -173,7 +181,7 @@ class SpatialProfiler:
         )
 
         valid = df[df["detected_latitude"].notna() & df["detected_longitude"].notna()]
-        rows = mark_fix_events(valid, self.config)
+        rows = fix_events.mark_fix_events(valid, self.config)
         self.mobile_bssids = self._find_mobile_bssids(rows) if has_bssid else set()
 
         df["is_mobile_bssid"] = (
@@ -184,7 +192,7 @@ class SpatialProfiler:
         tag_columns = ["is_hotspot_ssid", "is_laa_bssid", "is_mobile_bssid", "is_mobile_hotspot"]
         rows[tag_columns] = df.loc[rows.index, tag_columns]
         self.fix_event_rows = rows
-        self.fix_events = build_fix_event_table(rows, self.config, marked=True)
+        self.fix_events = fix_events.build_fix_event_table(_evidence_rows(rows), self.config, marked=True)
         self._apply_operational_hours()
 
     def _apply_operational_hours(self) -> None:
@@ -197,7 +205,7 @@ class SpatialProfiler:
 
     def _find_mobile_bssids(self, rows: pd.DataFrame) -> set:
         cfg = self.config
-        events = build_fix_event_table(rows, cfg, marked=True)
+        events = fix_events.build_fix_event_table(_evidence_rows(rows), cfg, marked=True)
         if events.empty:
             return set()
         events = events[events["detected_wifi_bssid"].notna()]
@@ -236,7 +244,7 @@ class SpatialProfiler:
             Total records, ambient-scan and hotspot shares (split into SSID
             pattern and moving router), mean and median location accuracy in
             meters, the operational-hours share, fix-event and carried-row
-            counts, facility and device counts, and the local date range.
+            counts, facility and evidence identity counts, and the local date range.
         """
         self._apply_operational_hours()
         total_records = len(self.df)
@@ -287,7 +295,7 @@ class SpatialProfiler:
             "carried_scans": carried_scans,
             "carried_pct": pct(carried_scans),
             "facilities": int(self.df["school_id_giga"].nunique()) if total_records > 0 else 0,
-            "devices": int(self.df["device_id"].nunique()) if "device_id" in self.df.columns else 0,
+            "devices": int(_evidence_rows(self.df)["evidence_device_key"].nunique()),
             "first_date": dates.min() if not dates.empty else None,
             "last_date": dates.max() if not dates.empty else None,
         }
@@ -297,7 +305,7 @@ class SpatialProfiler:
         One row per school and non-null BSSID.
 
         Returns:
-            Observation, fix-event, and carried counts, active days, devices,
+            Observation, fix-event, and carried counts, active days, observed hardware,
             operational-hours split, mean accuracy, hotspot and mobility flags,
             and the BSSID's coordinate tuples.
         """
@@ -311,7 +319,7 @@ class SpatialProfiler:
         if bssid_df.empty:
             return pd.DataFrame()
 
-        marked = self.fix_event_rows[self.fix_event_rows[bssid_col].notna()]
+        marked = _evidence_rows(self.fix_event_rows[self.fix_event_rows[bssid_col].notna()])
         event_counts = (
             marked[~marked["fix_carried"]]
             .groupby(["school_id_giga", bssid_col])["fix_event_id"]
@@ -394,7 +402,7 @@ class SpatialProfiler:
         events["facility_cluster_id"] = dbscan_labels(
             events["detected_latitude"], events["detected_longitude"], cfg.anchor_eps_m, 1
         )
-        events["_device_day"] = list(zip(events["device_id"], events["local_date"]))
+        events["_device_day"] = list(zip(events["evidence_device_key"], events["local_date"]))
         matching_ssids = [
             ssid
             for ssid in events["detected_wifi_ssid"].dropna().unique()
@@ -420,13 +428,13 @@ class SpatialProfiler:
                     "centroid_lat": lat,
                     "centroid_lon": lon,
                     "device_days": int(group["_device_day"].nunique()),
-                    "devices": int(group["device_id"].nunique()),
+                    "devices": int(group["evidence_device_key"].nunique()),
                     "events": int(len(group)),
                     "first_date": group["local_date"].min(),
                     "last_date": group["local_date"].max(),
                     "bssids": bssids,
                     "ssids": ssids,
-                    "device_ids": _unique_values(group["device_id"]),
+                    "device_ids": _unique_values(group["evidence_device_key"]),
                     "hotspot_share": round(float(hotspot.astype(bool).mean()), 3),
                     "mean_accuracy_m": (
                         round(float(pd.to_numeric(accuracy.loc[group.index]).mean()), 2)
@@ -497,7 +505,7 @@ class SpatialProfiler:
                     continue
                 eligible = cluster_events[cluster_events["fix_event_id"].isin(eligible_event_ids)]
                 support = (
-                    eligible.assign(_dd=list(zip(eligible["device_id"], eligible["local_date"])))
+                    eligible.assign(_dd=list(zip(eligible["evidence_device_key"], eligible["local_date"])))
                     .groupby("facility_cluster_id")["_dd"]
                     .nunique()
                     .reindex(pool.index)
@@ -548,6 +556,8 @@ class SpatialProfiler:
         then a registry-name match, resolves the anchor. A cluster
         name-matches when SSIDs matching the registry name are seen on at
         least `min_support_device_days` of its device-days.
+        `distinct_devices` counts observed hardware only. Support counts and
+        the `device_ids` and `anchor_device_ids` lists use evidence keys.
 
         Args:
             device_events: Output of `MobilityAnalyzer.build_device_event_table`.
@@ -594,7 +604,7 @@ class SpatialProfiler:
                 "total_fix_events": int(len(school_events)),
                 "anchor_window_events": int(len(facility_window)),
                 "facility_device_days": int(
-                    facility_window[["device_id", "local_date"]].drop_duplicates().shape[0]
+                    facility_window[["evidence_device_key", "local_date"]].drop_duplicates().shape[0]
                 ),
                 "govt_latitude": govt[0],
                 "govt_longitude": govt[1],
@@ -781,7 +791,7 @@ class SpatialProfiler:
             return fig
         daily = (
             events.groupby("local_date")
-            .agg(fix_events=("fix_event_id", "size"), devices=("device_id", "nunique"))
+            .agg(fix_events=("fix_event_id", "size"), devices=("evidence_device_key", "nunique"))
             .reset_index()
         )
         daily["local_date"] = pd.to_datetime(daily["local_date"])
