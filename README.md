@@ -2,19 +2,19 @@
 
 Research code for [GigaMeter](https://github.com/unicef/project-connect-daily-check-app) (the Daily Check App), UNICEF Giga's application that monitors internet connectivity in schools, health facilities, and refugee camps. The repository turns GigaMeter telemetry into evidence about where facilities are, how their monitoring devices behave, and how well they are connected.
 
-**Documentation:** [unicef.github.io/gigameter-research](https://unicef.github.io/gigameter-research/latest/) holds the methodology, the research log, and the Python API reference. It is the source of truth for how every result is computed.
+**Documentation:** [unicef.github.io/gigameter-research](https://unicef.github.io/gigameter-research/) holds the landing index, ADRs, and per-track sites. The [Geofencing docs](https://unicef.github.io/gigameter-research/geofencing/latest/) hold the methodology, research log, and Python API reference, and are the source of truth for how every result is computed.
 
-**Current version:** v0.3 of the spatial methodology.
+**Current version:** v0.4 of the spatial methodology (`geofencing-v0.4.0`).
 
 ## Research Areas
 
 | Area | Status |
 | --- | --- |
-| Spatial geofencing and location validation | Implemented (v0.3) |
+| Spatial geofencing and location validation | Implemented (v0.4) |
 | Outages and connectivity | Research in progress |
 | Network diagnostics and routing | Research in progress |
 
-### Spatial geofencing (v0.3)
+### Spatial geofencing (v0.4)
 
 Each GigaMeter speedtest carries a Wi-Fi geolocation result. The spatial methodology uses these readings to answer three questions per facility:
 
@@ -22,7 +22,7 @@ Each GigaMeter speedtest carries a Wi-Fi geolocation result. The spatial methodo
 2. **Hardware integrity:** Are the monitoring devices fixed installations, or laptops and hotspots that move?
 3. **Entity attribution:** Is the telemetry plausibly from the registered facility, rather than a neighbour or a staff member's home?
 
-The three answers are reported separately and never merged into one flag. The method is described in the [Blueprint](https://unicef.github.io/gigameter-research/latest/blueprint/technical_blueprint/), its settings on the [Parameters](https://unicef.github.io/gigameter-research/latest/blueprint/parameters/) page, and its validation in the [Research Log](https://unicef.github.io/gigameter-research/latest/blueprint/research-log/).
+The three answers are reported separately and never merged into one flag. The method is described in the [Blueprint](https://unicef.github.io/gigameter-research/geofencing/latest/blueprint/technical_blueprint/), its settings on the [Parameters](https://unicef.github.io/gigameter-research/geofencing/latest/blueprint/parameters/) page, and its validation in the [Research Log](https://unicef.github.io/gigameter-research/geofencing/latest/blueprint/research-log/).
 
 ## Repository Layout
 
@@ -34,7 +34,7 @@ The three answers are reported separately and never merged into one flag. The me
 | `app.py`, `views/`, `tabs/` | Streamlit research dashboard |
 | `scripts/` | Research tools, such as replaying two methodology versions on one build, and syncing builds to the dashboard host |
 | `tests/` | Test suite |
-| `docs/` | Documentation source (MkDocs) |
+| `docs-site/` | Per-track MkDocs documentation sites (`landing`, `geofencing`, `outage`, `routing`); `docs/adr` and `docs/api` symlink into it |
 
 ## Installation
 
@@ -77,21 +77,22 @@ gigameter-build-ledger --country XXX    # one country, still full history
 ## Quick Start
 
 ```python
-import pandas as pd
-
 from src.spatial_intelligence.facility_validator import FacilityValidator
+from src.spatial_intelligence.snapshots import verified_pins
 from src.utils.ledger_store import resolve_ledger
 
 build = resolve_ledger("XXX")   # the country's LATEST build; resolve_ledger("XXX", build_id) pins one
 validator = FacilityValidator(
     file_path=build.ledger_path,
-    entity_pins=pd.read_parquet(build.pins_path),   # Track 3 on the build's own pins
+    country_iso3=build.iso3,
+    entity_pins=verified_pins(build, build.iso3),   # verifies pins snapshot against build manifest
+    entity_pins_verified=True,
 )
 audit = validator.run_national_facility_audit()   # one row per facility
 audit["location_verification_flag"].value_counts()
 ```
 
-A ledger is one country's measurements with Wi-Fi coordinates, written by a [ledger build](#ledger-builds) together with its pins snapshot and manifest. Find builds through `src.utils.ledger_store`, never by file date. Telemetry can also be passed as a DataFrame or fetched with a SQL template. The [API overview](https://unicef.github.io/gigameter-research/latest/api/) explains the inputs, the processing order, and how to change settings, and the output columns are listed in [Blueprint Section 7](https://unicef.github.io/gigameter-research/latest/blueprint/technical_blueprint/#7-output-schema).
+A ledger is one country's measurements with Wi-Fi coordinates, written by a [ledger build](#ledger-builds) together with its pins snapshot and manifest. Find builds through `src.utils.ledger_store`, never by file date, and pass `country_iso3` explicitly so country workdays and pin-offset holds apply. Passing an unverified pin DataFrame still runs analytical flags, but holds correction candidates with `PINS_INCOMPLETE`. Telemetry can also be passed as a DataFrame or fetched with a SQL template. The [API overview](https://unicef.github.io/gigameter-research/geofencing/latest/api/) explains the inputs, the processing order, and how to change settings, and the output columns are listed in [Blueprint Section 7](https://unicef.github.io/gigameter-research/geofencing/latest/blueprint/technical_blueprint/#7-output-schema).
 
 ## Research Dashboard
 
@@ -122,16 +123,14 @@ scripts/docs.sh build-all           # strict build of every site into site/
 scripts/docs.sh serve-landing       # preview one site (also serve-geofencing, serve-outage, serve-routing)
 ```
 
-A test fails when a public class or function is missing from the API reference, so new code needs a docstring and an entry in `docs/api/` (a symlink to `docs-site/geofencing/docs/api/`).
+A test fails when a public class or function is missing from the API reference, so new code needs a docstring and an entry in `docs/api/` (a symlink to `docs-site/geofencing/docs/api/`). Pull requests and pushes to `main` run `.github/workflows/ci.yml` (`git diff --check`, `pytest -q`, and strict MkDocs builds for all four sites); publishing to `gh-pages` remains manual.
 
 **Versioning.** The landing site is unversioned. Geofencing is published per minor version with `mike` under its own prefix. Outage and routing stay unversioned drafts until their first release. Every `mike` command includes `--deploy-prefix`. There must never be a `versions.json` at the site root. Do not use `mkdocs gh-deploy`; it would replace `gh-pages` and wipe the geofencing tree.
 
-Publish from the docs branch. Each command below commits on local `gh-pages` and prints the push. Push once, after the last commit. A rehearsal sets `DOCS_PAGES_BRANCH` to another local branch and skips the push.
+Each command below commits on local `gh-pages` and prints the push. Push once, after the last commit. A rehearsal sets `DOCS_PAGES_BRANCH` to another local branch and skips the push.
 
 ```bash
-scripts/docs.sh migrate-gh-pages
-
-mike deploy -F docs-site/geofencing/mkdocs.yml --deploy-prefix geofencing --update-aliases --title "v0.3" v0.3 latest
+mike deploy -F docs-site/geofencing/mkdocs.yml --deploy-prefix geofencing --update-aliases --title "v0.4" v0.4 latest
 mike set-default -F docs-site/geofencing/mkdocs.yml --deploy-prefix geofencing latest
 
 scripts/docs.sh publish landing
@@ -142,9 +141,9 @@ scripts/docs.sh publish redirects
 git push origin gh-pages
 ```
 
-`migrate-gh-pages` runs once. It moves `v0.2/` to `geofencing/v0.2/`, removes the root `v0.3/`, `latest/`, and `versions.json`, writes the legacy redirect stubs, and puts the landing build at the root. It keeps the v0.2 entry in `geofencing/versions.json` so the next `mike deploy` can add v0.3 without dropping v0.2. Later releases use `publish` for the landing site, outage, routing, and the redirect stubs. `publish` commits only when that site's files changed, so landing and the redirect stubs are unchanged on the first run after migrate. Geofencing versions stay on the `mike` commands above. `set-default` runs under `geofencing/`, so the site root stays the landing page.
+`publish` commits only when that site's files changed. Geofencing versions stay on the `mike` commands above, and `set-default` runs under `geofencing/` so the site root stays the landing page.
 
-Track-prefixed tags (`geofencing-vX.Y.Z`, `outage-vX.Y.Z`, `routing-vX.Y.Z`) apply from the next release. Tags `v0.3.0`, `v0.3.1`, and `v0.3.2` stay as they are. `pyproject.toml` remains the package version.
+Releases use track-prefixed tags (`geofencing-vX.Y.Z`, `outage-vX.Y.Z`, `routing-vX.Y.Z`), starting with `geofencing-v0.4.0`. Earlier tags (`v0.2.0`, `v0.3.0`, `v0.3.1`, `v0.3.2`) stay as they are. `pyproject.toml` remains the package version.
 
 Links inside one site stay relative, so they remain on that version. Links that cross sites are root-absolute, for example `/gigameter-research/adr/0011-operational-hours/` and `/gigameter-research/geofencing/latest/blueprint/research-log/`. `scripts/redirect_legacy_docs.py` writes refresh stubs for the old `/v0.2/`, `/v0.3/`, and `/latest/` URLs. Methodology changes and their reasons are recorded in the [Research Log](https://unicef.github.io/gigameter-research/geofencing/latest/blueprint/research-log/).
 
