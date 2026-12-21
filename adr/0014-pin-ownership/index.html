@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -1012,6 +1024,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1122,14 +1302,12 @@
 <p>On a frame whose local time is already complete, accept the govt pins already on it and do not call Delta. Non-null <code>govt_latitude</code> / <code>govt_longitude</code> are the usual case, for example an enriched ledger. If <code>schools_df</code> is also passed, only cross-check, by haversine distance. Raise <code>ValueError</code> when a pin is more than <code>PIN_MATCH_M</code> (1 m) away, or when the frame pin is null and <code>schools_df</code> has a coordinate for that facility. Do not treat these as mismatches: a facility missing from one side, extra rows, a null coordinate in <code>schools_df</code>, or both sides null.</p>
 <p>On a frame that still needs local time, take pins from <code>schools_df</code>, then from non-null govt columns, then from Delta via the country code. All-null govt columns count as missing. If none of those sources exist, raise.</p>
 <h2 id="open-questions">Open questions</h2>
-<p>The app ingest workflow is not settled.</p>
-<p><code>app.py</code> <code>load_live_pins</code> pulls live Delta Sharing pins, on unless <code>GIGAMETER_LIVE_PINS=0</code>, and passes them only as Track 3 <code>entity_pins</code>. Tracks 1 and 2 keep the ledger pins. One dashboard run can mix two pin versions.</p>
-<p>Fix that by redesigning the app's ingest workflow, not by patching the toggle. One example, not a decision: refresh pins at ingest through the loader and record the Delta snapshot date.</p>
+<p>The app ingest workflow is settled by <a href="../0017-ledger-build-pipeline/">ADR 0017</a>. <code>app.py</code> used to pull live Delta Sharing pins for Track 3 only, on unless <code>GIGAMETER_LIVE_PINS=0</code>, while Tracks 1 and 2 kept the ledger pins, so one dashboard run could mix two pin versions. The dashboard now reads a ledger build as it is: Tracks 1 and 2 use the govt pins merged at build time, Track 3 uses the same build's pins snapshot, and the app makes no Delta call. The toggle and the live loader are removed. The app redesign (country index, date range, app-version filter) is a later change on that layout.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
 <li><code>src/utils/data_loader.py</code>: <code>_clock_is_complete</code> chooses the enriched branch; <code>_reject_pin_mismatch</code> and <code>_differing_facility_count</code> implement the 1 m and null-frame rules; <code>_merge_school_pins</code> is the non-enriched order; <code>PIN_MATCH_M = 1.0</code>. The enriched branch keys off a complete clock, including a frame whose govt pins are null, and still does not call Delta unless <code>schools_df</code> is passed.</li>
 <li><code>tests/test_telemetry_loader.py</code>: <code>test_enriched_frame_is_reused_with_or_without_a_country_code</code>, <code>test_enriched_matching_schools_df_keeps_frame_pins</code>, <code>test_enriched_schools_df_mismatch_raises</code>, <code>test_enriched_null_frame_pin_against_schools_df_raises</code>, <code>test_enriched_subset_schools_df_leaves_other_pins</code>, <code>test_schools_df_merge_does_not_call_delta</code>, <code>test_existing_govt_pins_skip_delta_on_query_path</code>, <code>test_all_null_govt_columns_with_country_code_load_delta</code>, <code>test_missing_pin_source_raises</code>.</li>
-<li><code>app.py</code>: <code>LIVE_PINS_DEFAULT</code> and <code>load_live_pins</code>; <code>build_engine</code> passes those pins only as <code>entity_pins</code>. <code>src/spatial_intelligence/facility_validator.py</code> uses <code>entity_pins</code> for Track 3 and leaves the telemetry govt columns on the frame used for Tracks 1 and 2.</li>
+<li><code>app.py</code>: <code>load_pins</code> reads the build's <code>pins.parquet</code>, and <code>build_engine</code> passes it as <code>entity_pins</code>. <code>src/spatial_intelligence/facility_validator.py</code> uses <code>entity_pins</code> for Track 3 and leaves the telemetry govt columns on the frame used for Tracks 1 and 2.</li>
 </ul>
 
 

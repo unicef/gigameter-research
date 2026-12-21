@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -898,10 +910,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-questions" class="md-nav__link">
+  <a href="#missing-hardware-identity" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Open questions
+        Missing hardware identity
       
     </span>
   </a>
@@ -1012,6 +1024,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1068,10 +1248,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-questions" class="md-nav__link">
+  <a href="#missing-hardware-identity" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Open questions
+        Missing hardware identity
       
     </span>
   </a>
@@ -1122,8 +1302,8 @@
 <p>Keep rows with a null <code>device_id</code>. The SQL always selects it, and older app versions leave it empty. Never drop those rows for the null. Keep null detected coordinates in the frame. Spatial classes drop those rows later. Do not impute them, and do not take them from IP coordinates. Leave a missing pin null.</p>
 <p>Pass a fully enriched frame through unchanged when both <code>local_created_timestamp</code> and <code>local_hour</code> are present and neither contains nulls. Raise <code>ValueError</code> when local time is only partly present, or when either column contains nulls.</p>
 <p>Do not make <code>is_operational_hours</code> a loader column. See <a href="../0011-operational-hours/">ADR 0011</a>. The column table is on the <a href="/gigameter-research/geofencing/latest/api/loading/">Data Loading</a> page.</p>
-<h2 id="open-questions">Open questions</h2>
-<p>Rows without a <code>device_id</code> skip the device step. <code>MobilityAnalyzer</code> visits each <code>device_id</code> from <code>unique()</code>, and a null does not match any row, so those rows are not classified. The v0.4 path for them is undefined.</p>
+<h2 id="missing-hardware-identity">Missing hardware identity</h2>
+<p>In v0.3, rows without a <code>device_id</code> skipped device classification. <a href="../0021-evidence-identity-and-events/">ADR 0021</a> defines v0.4 browser fallback for evidence only. The raw column remains nullable.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
 <li><code>src/utils/data_loader.py</code>: <code>REQUIRED_TELEMETRY_COLUMNS</code>; <code>_clock_is_complete</code> raises on a partial clock or on nulls, and returns false when both clock columns are absent; <code>_require_columns</code> checks presence only.</li>

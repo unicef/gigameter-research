@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -814,6 +826,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#amendment-2026-12-11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Amendment, 2026-12-11
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#open-questions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1012,6 +1035,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1061,6 +1252,17 @@
     <span class="md-ellipsis">
       
         Decision
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#amendment-2026-12-11" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Amendment, 2026-12-11
       
     </span>
   </a>
@@ -1118,13 +1320,16 @@
 <h2 id="context">Context</h2>
 <p>The spatial code has to run on the interpreters that are actually tested. Pandas 3 changed <code>groupby</code>, and a loader bug showed up only there.</p>
 <h2 id="decision">Decision</h2>
-<p>Support Python ≥ 3.10 and pandas 2.3 and 3.0. Run the tests on both. Take shared distance helpers from <code>giga-spatial</code>. Other helpers in <code>src/spatial_intelligence/geo.py</code> may move there.</p>
+<p>Support Python ≥ 3.11 and pandas 3 (<code>pandas&gt;=3.0,&lt;4</code>). Run the tests on Python 3.11 and Python 3.14. Take shared distance helpers from <code>giga-spatial</code>. Other helpers in <code>src/spatial_intelligence/geo.py</code> may move there.</p>
+<h2 id="amendment-2026-12-11">Amendment, 2026-12-11</h2>
+<p>Python 3.10 support is dropped and the floor is now Python 3.11. Python 3.10 reached end of life in October 2026, and Streamlit 1.66 and later require Python 3.11 or newer. The pandas floor moves from 2.3 to 3.0, so the tests no longer keep a pandas 2.3 leg. The test pair is now Python 3.11 and Python 3.14, both on pandas 3.</p>
+<p>The 2026-11-19 decision supported Python ≥ 3.10 with pandas 2.3 and 3.0.</p>
 <h2 id="open-questions">Open questions</h2>
-<p>One test is unaccounted for between Python 3.10 (115 passed) and Python 3.14 (113 passed, 1 skipped). That count is external and was not investigated here. No CI workflow in this repo runs the matrix.</p>
+<p>On 2026-11-19, one test was unaccounted for between Python 3.10 (115 passed) and Python 3.14 (113 passed, 1 skipped). That count is external and was not investigated here. No CI workflow in this repo runs the matrix.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
-<li><code>pyproject.toml</code>: <code>requires-python = "&gt;=3.10"</code>, <code>pandas&gt;=2.3,&lt;4</code>, <code>giga-spatial&gt;=0.9.8</code>.</li>
-<li><code>README.md</code>: Python 3.10 or newer.</li>
+<li><code>pyproject.toml</code>: <code>requires-python = "&gt;=3.11"</code>, <code>pandas&gt;=3.0,&lt;4</code>, <code>giga-spatial&gt;=0.9.8</code>, and <code>streamlit&gt;=1.68</code> in the <code>dashboard</code> extra.</li>
+<li><code>README.md</code>: Python 3.11 or newer.</li>
 <li><code>src/spatial_intelligence/geo.py</code>: <code>haversine_m</code> calls <code>gigaspatial.processing.calculate_distance</code>. Weighted centroids and the DBSCAN wrapper still live in that module.</li>
 <li><a href="/gigameter-research/geofencing/latest/blueprint/research-log/">Research Log</a>: <code>TelemetryLoader</code> lost <code>tz_name</code> under pandas 3; the time zone is now mapped per facility.</li>
 <li>No <code>.github</code> workflow is in the repository.</li>

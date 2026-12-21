@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -1012,6 +1024,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1121,17 +1301,22 @@
 <p>Do not adopt this yet. The candidate is:</p>
 <p><code>test_timestamp_utc = COALESCE(NDT S2C StartTime, created_at)</code>, plus a <code>test_time_source</code> flag.</p>
 <p>Derive local time from <code>test_timestamp_utc</code>. Keep <code>created_at</code> as the write time.</p>
-<p>StartTime is the M-Lab server timestamp in UTC, at <code>$["NDTResult.S2C"].LastServerMeasurement.ConnectionInfo.StartTime</code> in <code>results</code>.</p>
+<p>StartTime is at <code>$["NDTResult.S2C"].LastServerMeasurement.ConnectionInfo.StartTime</code> in <code>results</code>. The M-Lab server sets it just before the download measurement loop starts, after the WebSocket accept, and it is the zero point for <code>ElapsedTime</code>. It is an ISO 8601 string with a UTC offset. Parse the offset and convert to UTC; never assume a trailing <code>Z</code>.</p>
 <h2 id="consequences">Consequences</h2>
-<p>Accept this only after replaying tag <code>v0.3.1</code> against the candidate and counting changed anchor events. Whether <code>created_at</code> itself changes when a queued row syncs is unverified.</p>
+<p>Accept this only after replaying tag <code>v0.3.1</code> against the candidate and counting changed anchor events. <code>created_at</code> is the time the row arrives in the database, so a queued row carries its sync time. That <code>created_at</code> is never updated after the insert is not confirmed in writing.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
-<li><code>sql/fetch_measurements.sql</code> does not extract <code>ConnectionInfo.StartTime</code>.</li>
+<li><code>sql/fetch_spatial_confidence_ledger_all.sql</code> extracts <code>ConnectionInfo.StartTime</code> as <code>ndt_start_time</code>, parsed with its offset and converted to UTC, and the ledger carries it as a nullable column (<a href="../0017-ledger-build-pipeline/">ADR 0017</a>). Nothing reads it yet. <code>sql/fetch_measurements.sql</code> does not extract it.</li>
+<li>M-Lab, in the shared Slack channel on 2026-12-14: StartTime is taken just before the measurement loop, after the WebSocket accept and enabling BBR, and is the zero point for <code>ElapsedTime</code> in <code>TCPInfo</code> and <code>BBRInfo</code>. The code sets no time zone. The ndt-server Docker images run in UTC, so values are UTC today, but M-Lab is moving to a Debian package and expects non-UTC offsets soon. They asked us to parse the offset rather than assume UTC.</li>
+<li>Vipul, reported on 2026-12-14: <code>created_at</code> is the time the row arrives in the database.</li>
 <li>External, not verifiable in this repo. One anonymised country, <code>created_at</code> from January through March 2026:</li>
 <li>StartTime is present on about 90–97% of rows from app 1.0.9, and on none before that.</li>
 <li>The lag from StartTime to <code>created_at</code> has a median of 22–24 s on every version. The 95th percentile is 28–45 s.</li>
 <li>Only app 2.0.3 has a long tail: 99th percentile 2,336 s, mean 1,712 s.</li>
 <li>The gain is mainly that 2.0.3 offline tail.</li>
+<li>Trino, 2026-12-14, the largest country's ledger rows (app 2.0.2 and later, with coordinates; <a href="../0017-ledger-build-pipeline/">ADR 0017</a>, Benchmark results). StartTime is present on 5.3% of 2.0.2 rows, 57.6% of 2.0.3 rows, and 55.3% of 2.0.4 rows. Every present value parses, and every offset is <code>Z</code>. A row without it has <code>ConnectionInfo</code> but no <code>StartTime</code> key. The lag from StartTime to <code>created_at</code> has a median of 23 to 26 s and a 95th percentile of 32 to 43 s on every version. The 99th percentile is 52 to 54 s, except 2.0.3 at 1,676 s. No lag is negative.</li>
+<li>Trino, 2026-12-14, the same rows, split by server. Rows with and without StartTime alike have <code>ConnectionInfo.UUID</code> and a non-empty <code>ConnectionInfo</code> (98.5% to 100% on every version). On 2.0.3 and 2.0.4 almost every test ran on an M-Lab autojoin server (<code>server_info.URL</code> ending in <code>.autojoin.measurement-lab.org</code>). StartTime is present on 57.6% (2.0.3) and 55.3% (2.0.4) of those rows, and on all 133 rows from M-Lab's own <code>mlab-oti</code> sites. On 2.0.4 it is present on 55.4% of rows with a <code>scheduled_slot</code> and 53.3% without; <code>measurements</code> has no <code>trigger_type</code>. 2.0.2 rows carry no server hostname. Conclusion: where the server is known, presence splits by server, not by app version; the 5.3% on 2.0.2 cannot be attributed.</li>
+<li>M-Lab, in the shared Slack channel on 2026-12-14: a missing StartTime comes from out-of-date ndt-server versions on BYOS (autojoin) nodes. The BYOS pilot ran on docker-compose and left updates to each site host. A <code>.deb</code> package with enforced automatic updates will replace it; no release date was given. Past rows from outdated nodes keep no StartTime, so the <code>created_at</code> fallback stays permanent for history.</li>
 </ul>
 
 

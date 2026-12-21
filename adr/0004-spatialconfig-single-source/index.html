@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -646,10 +658,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-questions" class="md-nav__link">
+  <a href="#country-overrides" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Open questions
+        Country overrides
       
     </span>
   </a>
@@ -1012,6 +1024,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1068,10 +1248,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#open-questions" class="md-nav__link">
+  <a href="#country-overrides" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Open questions
+        Country overrides
       
     </span>
   </a>
@@ -1120,8 +1300,8 @@
 <h2 id="decision">Decision</h2>
 <p>Keep methodology numbers only in <code>SpatialConfig</code> and on the Parameters page. Do not hard-code them. Do not treat the current values as permanent. Stamp outputs with <code>methodology_version</code> and <code>config_hash</code>.</p>
 <p>Read <code>operational_hours</code> from that same config. It was the setting that broke this rule; v0.3.1 wires it back. See <a href="../0011-operational-hours/">ADR 0011</a>.</p>
-<h2 id="open-questions">Open questions</h2>
-<p>The policy for versioning per-country overrides is not decided. <code>workdays</code> is one config value today, not resolved per country.</p>
+<h2 id="country-overrides">Country overrides</h2>
+<p><a href="../0022-provenance-and-freeze-gate/">ADR 0022</a> resolves the v0.4 override policy: version the entire immutable country table and stamp the effective workdays separately.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
 <li><code>src/spatial_intelligence/config.py</code>: <code>methodology_version</code> is <code>"0.3"</code>; <code>config_hash</code> and <code>provenance</code> stamp outputs; <code>with_overrides</code> returns a validated copy.</li>

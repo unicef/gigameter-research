@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -1001,6 +1013,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1098,6 +1278,7 @@
 <h2 id="decision">Decision</h2>
 <p>Give <code>TelemetryLoader.load</code> exactly one source. Build <code>db</code> and <code>delta_store</code> from <code>.env</code> only when that source needs them. Canonicalise columns once, in the loader, and do not fall back to legacy telemetry names after that. Have <code>FacilityValidator</code> build fix events, device classes, and anchors once and pass them down. Do not alias identifiers or re-merge schools inside analyzers.</p>
 <p>The column contract is <a href="../0013-canonical-frame-contract/">ADR 0013</a>. Pin ownership is <a href="../0014-pin-ownership/">ADR 0014</a>.</p>
+<p><a href="../0021-evidence-identity-and-events/">ADR 0021</a> adds a separate evidence key at the loader boundary without aliasing the raw hardware ID.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
 <li><code>src/utils/data_loader.py</code>: <code>load</code>, <code>_read_source</code> (exactly one of frame, file, or query), <code>_checked_db_connection</code>, <code>_delta_store_or_default</code>, <code>canonicalize_telemetry_columns</code>.</li>

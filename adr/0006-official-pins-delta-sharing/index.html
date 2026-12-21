@@ -390,6 +390,18 @@
       
         
       
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
     
     
     
@@ -1012,6 +1024,174 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0017-ledger-build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Ledger build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0018-dashboard-index-and-run-gated-audits/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Dashboard index and audits
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0019-data-handling-tiers/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data handling tiers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0020-correction-eligibility/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Correction eligibility
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0021-evidence-identity-and-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evidence identity and fix events
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../0022-provenance-and-freeze-gate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Country settings and freeze gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1120,11 +1300,12 @@
 <h2 id="decision">Decision</h2>
 <p>Load official pins from Delta Sharing. The loader calls <code>delta_store.load_table</code> with the country code and renames that table's <code>latitude</code> and <code>longitude</code> to <code>govt_latitude</code> and <code>govt_longitude</code>. Who supplies pins at run time is <a href="../0014-pin-ownership/">ADR 0014</a>.</p>
 <h2 id="consequences">Consequences</h2>
-<p>The "one live snapshot per run for all tracks" idea was narrowed on 2026-11-19. <a href="../0014-pin-ownership/">ADR 0014</a> leaves the app ingest workflow open, so one dashboard run can still mix two pin versions.</p>
+<p>The "one live snapshot per run for all tracks" idea was narrowed on 2026-11-19, when <a href="../0014-pin-ownership/">ADR 0014</a> left the app ingest workflow open and one dashboard run could mix two pin versions. That no longer applies to the dashboard. Under <a href="../0017-ledger-build-pipeline/">ADR 0017</a>, the ledger build loads each country's pins through this path, merges them into the ledger, and saves them as the build's pins snapshot; every dashboard track reads that snapshot, and the app makes no Delta call. A library caller that passes <code>load_entity_pins=True</code> still loads Track 3 pins live.</p>
 <p>The name <code>school_master</code> is not in this repository. <code>giga-spatial</code> 0.11.1's <code>load_table</code> takes whatever table name the caller passes, and this repo passes the country code. Share and schema come from <code>API_SHARE_NAME</code> and <code>API_SCHEMA_NAME</code>.</p>
 <h2 id="evidence">Evidence</h2>
 <ul>
 <li><code>src/utils/data_loader.py</code>: <code>prepare_schools_frame</code>; <code>_merge_school_pins</code> calls <code>store.load_table(country_iso3)</code>.</li>
+<li><code>src/utils/ledger_build.py</code>: the build calls <code>delta_store.load_table(iso3)</code> for each country's pins snapshot.</li>
 <li><code>tests/test_telemetry_loader.py</code>: <code>test_delta_load_when_schools_df_omitted</code>.</li>
 <li><code>README.md</code>, Configuration: Delta Sharing credentials and the share and schema variables.</li>
 <li><code>gigaspatial/core/io/delta_sharing_data_store.py</code> in <code>giga-spatial</code> 0.11.1: <code>load_table(table_name)</code>.</li>
