@@ -1,32 +1,50 @@
 !!! warning "Unversioned draft"
     This track has no released methodology yet. This page can change without a version bump.
 
-## Pillar 5: ISP SLA Accountability, BBR & Bufferbloat Analytics (Early Stage)
+# Why was this speed test slow?
 
-### 1\. Why This Pillar Exists
+This track asks one question: when a school's speed test is slow, what caused it?
 
-Standard throughput tests (download and upload speed in Mbps) fail to capture the full quality of service (QoS) experienced by end users. A school may subscribe to a 50 Mbps connection yet suffer unviable performance during digital learning sessions due to high latency under load (**Bufferbloat**), severe packet loss, or poor backhaul routing.
+## What M-Lab already covers
 
-**Pillar 5 exists as an exploratory research pillar to leverage kernel-level NDT7 diagnostic payloads (****`results`** **JSON) to establish objective ISP Service Level Agreement (SLA) accountability**.
+M-Lab publishes [GIGA Traceroute Studies](https://giga-traceroutes.measurementlab.net), a country-by-country view of the routes taken by M-Lab speed tests run at Giga-connected schools. For each country it summarises path length, exchange-point crossings, dependence on transit countries, latency, loss and performance over time. This track uses that work and does not build its own route maps.
 
-### 2\. Exploratory Research Scope & NDT7 Metrics
+## Planned labels
 
-While Pillar 5 is currently in an early analytical stage, the platform extracts and maps key TCP kernel diagnostic parameters from active NDT7 test runs:
+Each speed test would get zero or more labels:
 
-| Research Metric | JSON Extraction Path (`results` Column) | Units | Diagnostic & SLA Utility |
-| ---| ---| ---| --- |
-| Download Throughput | `NDTResult.S2C.LastClientMeasurement.MeanClientMbps` | Mbps | Actual user throughput during download test. |
-| Upload Throughput | `NDTResult.C2S.LastClientMeasurement.MeanClientMbps` | Mbps | Actual user throughput during upload test. |
-| Working Latency (RTT) | `NDTResult.S2C.LastServerMeasurement.TCPInfo.RTT` / 1000.0 | msms | Real-time round-trip latency under active load. |
-| Baseline Latency (MinRTT) | `NDTResult.S2C.LastServerMeasurement.BBRInfo.MinRTT` / 1000.0 | msms | Unloaded baseline network latency. |
-| Bufferbloat (ΔRTT) | RTT−MinRTT | msms | Latency degradation under load; identifies ISP or router queue bloat. |
-| TCP Packet Retransmissions | `NDTResult.S2C.LastServerMeasurement.TCPInfo.TotalRetrans` | Count | Total retransmitted TCP packets; primary indicator of physical link loss. |
-| BBR Bottleneck Capacity | `NDTResult.S2C.LastServerMeasurement.BBRInfo.BW` | Bytes/sec | The maximum end-to-end bandwidth from the server to the client as measured by BBR. |
+| Label | Meaning |
+| --- | --- |
+| Server in another country | The test ran against a server outside the school's country. In some countries this is every test. |
+| Phone hotspot | The test ran over a phone hotspot, not the school network. |
+| Device probably not at the school | The geofencing track places the device away from the school. |
 
-### 3\. Future Analytical Direction
+None of these labels is built yet.
 
-As additional diagnostic dataset assets are integrated into GigaMeter, Pillar 5 research will focus on:
+A label describes the test. It does not prove what caused the slow result.
 
-*   **Root-Cause Degradation Separation:** Isolating whether poor user performance stems from weak local school Wi-Fi signal (`wifi_signal_dbm`) versus ISP backhaul congestion or inefficient M-Lab server routing.
+## Delay under load
 
-*   **Automated SLA Breach Reporting:** Generating automated compliance reports comparing contractual ISP bandwidth and latency guarantees against empirical NDT7 kernel metrics.
+Delay under load is how much round-trip time rises while a test is running. It is not planned as a label for single tests, because early checks found that one test is a weak reading. The median rise over several tests from the same school, against servers in one country, gave steadier results. It is still being tested as a way to compare groups of schools.
+
+A rise does not show where the delay happens: the school's Wi-Fi, its router and the ISP look the same in this data.
+
+## Out of scope for now
+
+Reports that compare an ISP's results against its contract are out of scope. They need the contracted speeds for each school and a fair choice of test server.
+
+## NDT7 fields
+
+These fields come from the `results` JSON of an NDT7 test. Kernel fields are recorded on the M-Lab server.
+
+| Field | JSON path | Units | Notes |
+| --- | --- | --- | --- |
+| Download throughput | `NDTResult.S2C.LastClientMeasurement.MeanClientMbps` | Mbps | Mean download throughput reported by the client. |
+| Upload throughput | `NDTResult.C2S.LastClientMeasurement.MeanClientMbps` | Mbps | Mean upload throughput reported by the client. |
+| Smoothed RTT | `NDTResult.S2C.LastServerMeasurement.TCPInfo.RTT` | µs (divide by 1000 for ms) | The kernel's smoothed round-trip time in the last server snapshot. One value, not a series. The last snapshot can come well before the test ends. |
+| Minimum RTT | `NDTResult.S2C.LastServerMeasurement.TCPInfo.MinRTT` | µs (divide by 1000 for ms) | Lowest round-trip time the kernel recorded for the connection. Not a true unloaded baseline. |
+| RTT increase | RTT − MinRTT | µs | A rough sign of delay added under load. See [Delay under load](#delay-under-load). |
+| Retransmitted segments | `NDTResult.S2C.LastServerMeasurement.TCPInfo.TotalRetrans` | Count | Segments with retransmitted data. Congestion and link loss both cause retransmissions, so this is not packet loss. |
+| BBR bandwidth | `NDTResult.S2C.LastServerMeasurement.BBRInfo.BW` | bytes/s (× 8 / 1e6 for Mbps) | Maximum server-to-client bandwidth estimated by BBR. |
+
+[ADR 0009](/gigameter-research/adr/0009-sql-conventions/) defines a retransmission ratio as `BytesRetrans / BytesSent` and reports `BBRInfo.BW` in Mbps.
