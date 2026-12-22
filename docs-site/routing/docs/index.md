@@ -4,6 +4,6 @@ Pillar 5 of GigaMeter Research. This track has no released methodology yet, so i
 
 ## Pillars
 
-- [Traceroutes & BBR](diagnostics/routing.md)
+- [Why was this speed test slow?](diagnostics/routing.md)
 
 [Back to the GigaMeter Research hub](/gigameter-research/)

@@ -57,7 +57,7 @@ hide:
       Network Diagnostics
     </h3>
     <p>
-      NDT7 metric analysis to detect ISP throttling via bufferbloat latency and BBR capacity.
+      Finding out why a school's speed test was slow, using NDT7 data.
     </p>
   </a>
 

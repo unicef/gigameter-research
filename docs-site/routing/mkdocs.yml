@@ -18,4 +18,4 @@ nav:
   - Overview: index.md
   - Diagnostics & Routing:
       - Pillars:
-          - Traceroutes & BBR: diagnostics/routing.md
+          - Why was this speed test slow?: diagnostics/routing.md
