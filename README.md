@@ -78,15 +78,13 @@ gigameter-build-ledger --country XXX    # one country, still full history
 
 ```python
 from src.spatial_intelligence.facility_validator import FacilityValidator
-from src.spatial_intelligence.snapshots import verified_pins
 from src.utils.ledger_store import resolve_ledger
 
 build = resolve_ledger("XXX")   # the country's LATEST build; resolve_ledger("XXX", build_id) pins one
 validator = FacilityValidator(
     file_path=build.ledger_path,
     country_iso3=build.iso3,
-    entity_pins=verified_pins(build, build.iso3),   # verifies pins snapshot against build manifest
-    entity_pins_verified=True,
+    entity_pins=build,   # checks the pins snapshot against the build manifest
 )
 audit = validator.run_national_facility_audit()   # one row per facility
 audit["location_verification_flag"].value_counts()
