@@ -18,7 +18,7 @@ Do not treat this ADR as implemented. Apply it with the first Track C query.
 
 ## Consequences
 
-[Traceroutes & BBR](/gigameter-research/routing/diagnostics/routing/) calls `BBRInfo.BW` bytes/sec and does not apply × 8. That page is frozen methodology, so this ADR does not edit it. The two statements disagree until a freeze adopts one.
+[Why was this speed test slow?](/gigameter-research/routing/diagnostics/routing/) uses the same definitions: `BBRInfo.BW` in bytes/s, × 8 / 1e6 for Mbps, and `BytesRetrans / BytesSent` as the retransmission ratio.
 
 ## Evidence
 
